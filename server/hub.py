@@ -362,6 +362,14 @@ class Terminal:
         self.socket.unlink(missing_ok=True)
 
 
+def sweep_orphans():
+    """Kill any browser-terminal SSH processes a past restart of this service left running."""
+    for f in STATE.glob("cm_*"):
+        subprocess.run(["fuser", "-k", "-TERM", str(f)], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        f.unlink(missing_ok=True)
+
+
 def reap():
     """End terminals whose browser tab has gone away."""
     while True:
@@ -557,6 +565,7 @@ def main():
     commands = {"commands": commands_, "new-code": new_code, "remove": remove, "gear": gear,
                 "password": password, "keys": keys}
     if sys.argv[1:2] == ["serve"]:
+        sweep_orphans()
         threading.Thread(target=reap, daemon=True).start()
         ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
     elif len(sys.argv) > 1 and sys.argv[1] in commands:
