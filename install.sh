@@ -7,9 +7,9 @@ fail() { printf '\n%s\n' "$1" >&2; exit 1; }
 main() {
   set -e
   [ "$(uname)" = "Darwin" ] || fail "This installer is for Macs. See the README for Windows."
-  server="$1" token="$2"
+  server="$1" code="$2" name="${3:-$(scutil --get ComputerName 2>/dev/null || hostname -s)}"
   case "$server" in https://*) ;; *) fail "Use the install command printed by your Help Agent server." ;; esac
-  [[ "$server$token" =~ ^[A-Za-z0-9:/._-]+$ && -n "$token" ]] || fail "That server address or token is not valid."
+  [[ "$server$code" =~ ^[A-Za-z0-9:/._-]+$ && -n "$code" ]] || fail "That server address or code is not valid."
   repo="https://github.com/petelarper/HelpAgent"
   work="$(mktemp -d)"
   trap 'hdiutil detach "$work/mnt" -quiet -force >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
@@ -52,8 +52,32 @@ main() {
 </dict></plist>
 PLIST
   data="$HOME/Library/Application Support/HelpAgent"
-  mkdir -p "$data"
-  (umask 077; printf '{"server": "%s", "token": "%s"}\n' "$server" "$token" > "$data/config.json")
+  mkdir -p "$data" "$HOME/.ssh"
+  chmod 700 "$HOME/.ssh"
+  # keep this computer's identity if it is already enrolled
+  token="$(sed -n "s|.*\"server\": \"$server\", \"token\": \"\([A-Za-z0-9_-]*\)\".*|\1|p" "$data/config.json" 2>/dev/null || true)"
+  if [ -z "$token" ] || ! curl -fsS -o /dev/null -H "Authorization: Bearer $token" "$server/api/tunnel" 2>/dev/null; then
+    name="$(printf '%s' "$name" | tr -cd "A-Za-z0-9 ._-")"
+    reply="$(curl -fsS -H "Authorization: Bearer $code" --data "{\"name\": \"$name\"}" "$server/api/enroll" </dev/null)" ||
+      fail "The server refused this computer. Copy the current command from the console."
+    token="$(printf '%s' "$reply" | sed -n 's/.*"token": "\([A-Za-z0-9_-]*\)".*/\1/p')"
+    admin="$(printf '%s' "$reply" | sed -n 's/.*"admin_keys": "\([^"]*\)".*/\1/p')"
+    [ -n "$token" ] || fail "The server sent an unexpected reply."
+    (umask 077; printf '{"server": "%s", "token": "%s"}\n' "$server" "$token" > "$data/config.json")
+    # the administrator's keys, so the shell works without her password
+    touch "$HOME/.ssh/authorized_keys"
+    printf '%b\n' "$admin" | while IFS= read -r key; do
+      [ -z "$key" ] || grep -qxF "$key" "$HOME/.ssh/authorized_keys" || printf '\n%s\n' "$key" >> "$HOME/.ssh/authorized_keys"
+    done
+    chmod 600 "$HOME/.ssh/authorized_keys"
+  fi
+
+  echo "Turning on remote shell access for your helper. Enter this Mac's password if asked."
+  sudo mkdir -p /etc/ssh/sshd_config.d
+  printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' | sudo tee /etc/ssh/sshd_config.d/000-helpagent.conf >/dev/null
+  sudo launchctl enable system/com.openssh.sshd
+  sudo launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist 2>/dev/null || true
+  nc -z 127.0.0.1 22 || echo "Remote Login did not start. Turn it on in System Settings, General, Sharing."
   sleep 1
   launchctl bootstrap "$job" "$plist"
   echo "Installed. Help Agent is running in the background."

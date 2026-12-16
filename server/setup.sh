@@ -2,6 +2,7 @@
 # Sets up the Help Agent server on an Ubuntu VM. Run from a clone of the repo:
 #   sudo bash server/setup.sh               (address: <your-ip>.sslip.io)
 #   sudo bash server/setup.sh help.example.com
+# A second argument is where your SSH key is on YOUR computer, used in the console's shell commands.
 # Run it again after "git pull" to update the server.
 set -e
 [ "$(id -u)" = 0 ] || { echo "Run with sudo."; exit 1; }
@@ -38,15 +39,29 @@ install -m 644 "$src/hub.py" "$src/index.html" /opt/helpagent/
 echo "https://$host" > /etc/helpagent/url
 awk '{print $1" "$2}' /etc/ssh/ssh_host_ed25519_key.pub > /etc/helpagent/host_key
 chmod 644 /etc/helpagent/url /etc/helpagent/host_key
-[ -f /etc/helpagent/authorized_keys ] || install -m 644 /dev/null /etc/helpagent/authorized_keys
+rm -f /etc/helpagent/authorized_keys /etc/helpagent/devices.json
+# your own public keys (the ones that sign in to this server) will be able to sign in to her computers
+login="${SUDO_USER:-ubuntu}"
+echo "$login" > /etc/helpagent/login
+grep -E '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[a-z0-9-]+) ' "$(getent passwd "$login" | cut -d: -f6)/.ssh/authorized_keys" > /etc/helpagent/admin_keys ||
+  { echo "No SSH public key found for $login."; exit 1; }
+[ -z "$2" ] || echo "$2" > /etc/helpagent/key_path
+chmod 644 /etc/helpagent/login /etc/helpagent/admin_keys
+[ ! -f /etc/helpagent/key_path ] || chmod 644 /etc/helpagent/key_path
 printf '#!/bin/sh\nexec python3 /opt/helpagent/hub.py "$@"\n' > /usr/local/bin/helpagent-server
 chmod 755 /usr/local/bin/helpagent-server
 [ -f /etc/helpagent/admin ] || helpagent-server password
+[ -f /etc/helpagent/enroll ] || helpagent-server new-code >/dev/null
+printf '#!/bin/sh\nexec /usr/bin/python3 /opt/helpagent/hub.py keys\n' > /usr/local/bin/helpagent-keys
+chmod 755 /usr/local/bin/helpagent-keys
 
 # The tunnel user can only open its own listening port: no shell, no connecting to anything
 cat > /etc/ssh/sshd_config.d/helpagent.conf <<'CONF'
 Match User hatunnel
-    AuthorizedKeysFile /etc/helpagent/authorized_keys
+    AuthorizedKeysFile none
+    AuthorizedKeysCommand /usr/local/bin/helpagent-keys
+    AuthorizedKeysCommandUser helpagent
+    ForceCommand /bin/false
     PasswordAuthentication no
     AllowTcpForwarding remote
     AllowStreamLocalForwarding no
@@ -127,4 +142,4 @@ fi
 echo
 echo "Admin console: https://$host"
 echo "Also allow TCP 80 and 443 in the Oracle console (VCN security list)."
-echo "Add a computer:  sudo helpagent-server add \"Grandma PC\""
+echo "Add a computer with the command shown at the bottom of the console, or: sudo helpagent-server commands"

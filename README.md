@@ -12,37 +12,31 @@ It works alongside an existing nginx, and otherwise installs Caddy. Without a do
 To update the server later: `git pull && sudo bash server/setup.sh`.
 
 ## 2. Add each computer
-```bash
-sudo helpagent-server add "Grandma Mac"
-```
-It prints a one-line install command (one for Mac, one for Windows) containing that computer's secret token. Run it on that computer. The app has no window; it starts at login, restarts if it stops, and checks for updates when opened and every 6 hours. It runs only while someone is logged in and the computer is awake.
+Copy the command at the bottom of the console and run it on that computer (Windows: PowerShell as administrator). It adds the computer under its own name, installs the background app, and turns on shell access. It asks for that computer's administrator password on a Mac. Run it only with her knowledge.
+
+The app has no window; it starts at login, restarts if it stops, and checks for updates when opened and every 6 hours. It runs only while someone is logged in and the computer is awake.
+
+Keep the command private: it contains the enrollment code. `sudo helpagent-server new-code` replaces it.
 
 Router, printer and other gear, pinged by one of her computers:
 ```bash
-sudo helpagent-server gear "Grandma Mac" Router 192.168.1.1
+sudo helpagent-server gear "Grandma's MacBook" Router 192.168.1.1
 ```
-
-Other commands: `sudo helpagent-server remove NAME`, `sudo helpagent-server password`.
+Other commands: `sudo helpagent-server commands`, `remove NAME`, `password`.
 
 ## 3. Shell access
-Each computer keeps an outgoing SSH connection to the VM. Turn on its SSH server, with her knowledge:
-
-- **Mac:** System Settings → General → Sharing → Remote Login.
-- **Windows** (PowerShell as administrator):
-  ```powershell
-  Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
-  Set-Service sshd -StartupType Automatic; Start-Service sshd
-  ```
-
-Then copy the command from the console, replacing `YOUR_VM_LOGIN` (usually `ubuntu`). You still sign in with a login on her computer.
+Copy a computer's command from the console and run it on your own machine. The installer put your public key (the one that signs in to the VM) on that computer, and turned password sign-in over SSH off on Macs. To show your key's location in those commands:
+```bash
+sudo bash server/setup.sh help.example.com '~/.ssh/my_key'
+```
 
 ## Security
-- A computer's token can only send its own report and fetch its own tunnel key.
+- The enrollment code can only add computers. A computer's token can only send its own report and fetch its own tunnel key.
 - That key can only open its own port on the VM, bound to the VM itself: no shell, no reaching other computers.
 - Treat the VM and this repo as keys to her computers. Anyone who can push here can run code on them, so use two-factor authentication.
 
 ## Uninstall
-- **Mac:** `launchctl bootout gui/$(id -u)/local.helpagent; rm ~/Library/LaunchAgents/local.helpagent.plist`, then delete `HelpAgent.app`.
+- **Mac:** `launchctl bootout gui/$(id -u)/local.helpagent; rm ~/Library/LaunchAgents/local.helpagent.plist`, then delete `HelpAgent.app`. To undo shell access, turn off Remote Login, delete `/etc/ssh/sshd_config.d/000-helpagent.conf` and remove your key from `~/.ssh/authorized_keys`.
 - **Windows:** `Unregister-ScheduledTask HelpAgent -Confirm:$false; Stop-Process -Name HelpAgent; Remove-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run HelpAgent`, then delete `%LOCALAPPDATA%\Programs\HelpAgent`.
 
 ## Releasing an update

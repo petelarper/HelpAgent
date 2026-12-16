@@ -3,11 +3,45 @@
   $ErrorActionPreference = 'Stop'
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
   $server = $env:HELPAGENT_SERVER
-  $token = $env:HELPAGENT_TOKEN
-  if ($server -notlike 'https://*' -or -not $token) { throw 'Use the install command printed by your Help Agent server.' }
+  $code = $env:HELPAGENT_CODE
+  if ($server -notlike 'https://*' -or -not $code) { throw 'Copy the install command from your Help Agent console.' }
+  $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')
+  if (-not $isAdmin) { throw 'Right-click PowerShell, choose Run as administrator, and run the command again.' }
+
+  # Keep this computer's identity if it is already enrolled
   $data = Join-Path $env:LOCALAPPDATA 'HelpAgent'
   New-Item -ItemType Directory -Force $data | Out-Null
-  @{ server = $server; token = $token } | ConvertTo-Json | Set-Content -Encoding ascii (Join-Path $data 'config.json')
+  $config = Join-Path $data 'config.json'
+  $enrolled = $false
+  try {
+    $old = Get-Content $config -Raw | ConvertFrom-Json
+    if ($old.server -eq $server) {
+      Invoke-RestMethod "$server/api/tunnel" -Headers @{ Authorization = "Bearer $($old.token)" } | Out-Null
+      $enrolled = $true
+    }
+  } catch {}
+  if (-not $enrolled) {
+    $reply = Invoke-RestMethod -Method Post "$server/api/enroll" -Headers @{ Authorization = "Bearer $code" } -ContentType 'application/json' -Body (@{ name = $env:COMPUTERNAME } | ConvertTo-Json)
+    @{ server = $server; token = $reply.token } | ConvertTo-Json | Set-Content -Encoding ascii $config
+  }
+
+  Write-Host 'Turning on remote shell access for your helper (this can take a few minutes)...'
+  if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
+    Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 | Out-Null
+  }
+  Set-Service sshd -StartupType Automatic
+  Start-Service sshd
+  # Only the tunnel needs it, so nothing else on the network can reach it
+  Disable-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue
+  if (-not $enrolled -and $reply.admin_keys) {
+    # Windows reads a different file for administrator accounts
+    $shared = Join-Path $env:ProgramData 'ssh\administrators_authorized_keys'
+    New-Item -ItemType Directory -Force "$env:USERPROFILE\.ssh" | Out-Null
+    foreach ($file in @($shared, "$env:USERPROFILE\.ssh\authorized_keys")) {
+      Add-Content -Encoding ascii $file ("`n" + $reply.admin_keys)
+    }
+    icacls $shared /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null
+  }
   $dir = Join-Path $env:LOCALAPPDATA 'Programs\HelpAgent'
   $exe = Join-Path $dir 'HelpAgent.exe'
   New-Item -ItemType Directory -Force $dir | Out-Null

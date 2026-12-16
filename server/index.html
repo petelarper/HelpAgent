@@ -22,6 +22,7 @@
 <main>
   <h1>How things are</h1>
   <div id="list"><p>Checking…</p></div>
+  <section id="add" hidden><h2>Add a computer</h2><p class="dim">Mac, in Terminal</p><p><code id="mac"></code></p><p class="dim">Windows, in PowerShell as administrator</p><p><code id="win"></code></p></section>
   <footer id="foot"></footer>
 </main>
 <script>
@@ -61,6 +62,9 @@ async function load() {
     const d = await (await fetch("/api/all")).json();
     document.getElementById("list").replaceChildren(...(d.computers.length ? d.computers.map(card) : [el("p", "No computers added yet.")]));
     
+    document.getElementById("mac").textContent = d.install.mac;
+    document.getElementById("win").textContent = d.install.windows;
+    document.getElementById("add").hidden = false;
   } catch {
     document.getElementById("list").replaceChildren(el("p", "Cannot reach the server.", "bad"));
   }
