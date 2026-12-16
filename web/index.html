@@ -34,7 +34,7 @@ function card(c) {
   s.append(el("h2", c.this ? c.name + " (this computer)" : c.name));
   if (!c.online) s.append(el("p", c.checked ? "Offline. Last seen " + ago(c.checked) + "." : "Offline. Never seen yet.", "bad"));
   else if (!c.checked) s.append(el("p", "Checking…"));
-  else if (!c.problems.length) s.append(el("p", "Everything looks fine.", "ok"));
+  else if (!c.problems.length && (c.gear || []).every(g => g.online)) s.append(el("p", "Everything looks fine.", "ok"));
   if (c.online) for (const p of c.problems || []) s.append(el("p", p, "bad"));
   for (const g of c.gear || []) s.append(el("p", g.name + ": " + (g.online ? "connected" : "not answering"), g.online ? "ok" : "bad"));
   const rows = [
