@@ -7,7 +7,7 @@ A silent background app for a relative's Mac and Windows PC that reports their h
 git clone https://github.com/petelarper/HelpAgent && cd HelpAgent
 sudo bash server/setup.sh            # or: sudo bash server/setup.sh help.example.com
 ```
-Without a domain it uses `<your-ip>.sslip.io` with a free HTTPS certificate. In the Oracle console, also allow TCP 80 and 443 in the VCN security list. Save the admin password it prints.
+It works alongside an existing nginx, and otherwise installs Caddy. Without a domain it uses `<your-ip>.sslip.io` with a free HTTPS certificate. In the Oracle console, also allow TCP 80 and 443 in the VCN security list. Save the admin password it prints.
 
 To update the server later: `git pull && sudo bash server/setup.sh`.
 

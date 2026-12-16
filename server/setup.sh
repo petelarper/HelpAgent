@@ -7,16 +7,26 @@ set -e
 [ "$(id -u)" = 0 ] || { echo "Run with sudo."; exit 1; }
 src="$(cd "$(dirname "$0")" && pwd)"
 
-busy="$(ss -ltnpH '( sport = :80 or sport = :443 )' | grep -v caddy || true)"
-if [ -n "$busy" ]; then
-  echo "Something else is already serving port 80 or 443, so nothing was changed:"; echo "$busy"; exit 1
+# Use nginx if it already runs here; otherwise install Caddy
+web=caddy
+if systemctl is-active --quiet nginx; then
+  web=nginx
+else
+  busy="$(ss -ltnpH '( sport = :80 or sport = :443 )' | grep -v caddy || true)"
+  if [ -n "$busy" ]; then
+    echo "Something else is already serving port 80 or 443, so nothing was changed:"; echo "$busy"; exit 1
+  fi
 fi
+# the address the internet reaches (Oracle forwards the public IP to this private one)
+ip="$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
 
 host="$1"
 [ -n "$host" ] || host="$(curl -fsS4 https://api.ipify.org | tr . -).sslip.io"
 [[ "$host" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "That is not a host name."; exit 1; }
 
-apt-get update -q && apt-get install -qy caddy python3 openssh-server openssh-client curl
+export NEEDRESTART_MODE=l   # don't restart the VM's other services
+if [ $web = nginx ]; then extra=certbot; else extra=caddy; fi
+apt-get update -q && apt-get install -qy $extra python3 openssh-server openssh-client curl
 id helpagent >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin helpagent
 id hatunnel >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin hatunnel
 usermod -p '*' hatunnel   # no password, but keys are allowed
@@ -65,17 +75,53 @@ UNIT
 systemctl daemon-reload
 systemctl enable helpagent && systemctl restart helpagent
 
-if ! grep -q "reverse_proxy 127.0.0.1:8767" /etc/caddy/Caddyfile; then
-  cp /etc/caddy/Caddyfile /etc/caddy/Caddyfile.before-helpagent
-fi
-printf '%s {\n    reverse_proxy 127.0.0.1:8767\n}\n' "$host" > /etc/caddy/Caddyfile
-systemctl enable caddy && systemctl restart caddy
-
 # Oracle's Ubuntu images block these ports by default
 for p in 80 443; do
-  iptables -C INPUT -p tcp --dport $p -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport $p -j ACCEPT
+  rule="-p tcp -d $ip --dport $p -j ACCEPT"
+  iptables -C INPUT $rule 2>/dev/null || iptables -I INPUT $rule
+  # add to the saved rules by hand, so other programs' live rules are not saved with it
+  f=/etc/iptables/rules.v4
+  if [ -f $f ] && ! grep -qF -- "$rule" $f; then sed -i "0,/^-A INPUT/s//-A INPUT $rule\n&/" $f; fi
 done
-command -v netfilter-persistent >/dev/null && netfilter-persistent save
+
+if [ $web = caddy ]; then
+  if ! grep -q "reverse_proxy 127.0.0.1:8767" /etc/caddy/Caddyfile; then
+    cp /etc/caddy/Caddyfile /etc/caddy/Caddyfile.before-helpagent
+  fi
+  printf '%s {\n    reverse_proxy 127.0.0.1:8767\n}\n' "$host" > /etc/caddy/Caddyfile
+  systemctl enable caddy && systemctl restart caddy
+else
+  # Listening on $ip only means other sites on this server are not exposed by opening the ports
+  echo "net.ipv4.ip_nonlocal_bind = 1" > /etc/sysctl.d/90-helpagent.conf && sysctl -q -p /etc/sysctl.d/90-helpagent.conf
+  install -d /var/www/helpagent
+  site=/etc/nginx/sites-enabled/helpagent
+  cat > $site <<NGINX
+server { listen $ip:80 default_server; return 444; }
+server {
+    listen $ip:80;
+    server_name $host;
+    location /.well-known/acme-challenge/ { root /var/www/helpagent; }
+    location / { return 301 https://\$host\$request_uri; }
+}
+NGINX
+  nginx -t || { rm $site; exit 1; }
+  systemctl reload nginx
+  certbot certonly --webroot -w /var/www/helpagent -d "$host" -n --agree-tos \
+    --register-unsafely-without-email --deploy-hook "systemctl reload nginx" ||
+    { echo "No certificate. Allow TCP 80 and 443 in the Oracle console, then run this again."; exit 1; }
+  cat >> $site <<NGINX
+server {
+    listen $ip:443 ssl default_server;
+    server_name $host;
+    ssl_certificate /etc/letsencrypt/live/$host/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/$host/privkey.pem;
+    client_max_body_size 64k;
+    location / { proxy_pass http://127.0.0.1:8767; }
+}
+NGINX
+  nginx -t || { rm $site; exit 1; }
+  systemctl reload nginx
+fi
 
 echo
 echo "Admin console: https://$host"
