@@ -35,7 +35,27 @@ usermod -p '*' hatunnel   # no password, but keys are allowed
 
 install -d -m 755 /opt/helpagent /etc/helpagent
 install -d -m 700 -o helpagent -g helpagent /var/lib/helpagent
-install -m 644 "$src/hub.py" "$src/index.html" /opt/helpagent/
+install -m 644 "$src/hub.py" "$src/index.html" "$src/app.js" /opt/helpagent/
+
+# the terminal library, served from here and checked against known contents
+fetch() {
+  curl -fsSL "https://cdn.jsdelivr.net/npm/$1" -o "/opt/helpagent/$2.new"
+  echo "$3  /opt/helpagent/$2.new" | sha256sum -c --quiet
+  mv "/opt/helpagent/$2.new" "/opt/helpagent/$2" && chmod 644 "/opt/helpagent/$2"
+}
+fetch @xterm/xterm@5.5.0/lib/xterm.js xterm.js 1f991ac3b4b283ebf96e60ae23a00a52765dd3a2e46fa6fdda9f1aab032f7495
+fetch @xterm/xterm@5.5.0/css/xterm.css xterm.css ba8e6985669488981ccf40c0cefe3aba80722cb6c92de7ad628b0bd717faf2b6
+fetch @xterm/addon-fit@0.10.0/lib/addon-fit.js addon-fit.js bdaefa370b1bfc42ee88d46fe6072400902a4d4b2d45cd93438dda9b23c97089
+
+# the key the browser terminal uses; its passphrase is never stored here
+key=/var/lib/helpagent/console_key
+if [ ! -f $key ] && [ -t 0 ]; then
+  echo; echo "Choose a passphrase for the browser terminal. You will type it each time you open a shell."
+  until ssh-keygen -q -t ed25519 -C helpagent-console -f $key && ! ssh-keygen -y -P "" -f $key >/dev/null 2>&1; do
+    rm -f $key $key.pub; echo "A passphrase is required."
+  done
+  chown helpagent:helpagent $key $key.pub
+fi
 echo "https://$host" > /etc/helpagent/url
 awk '{print $1" "$2}' /etc/ssh/ssh_host_ed25519_key.pub > /etc/helpagent/host_key
 chmod 644 /etc/helpagent/url /etc/helpagent/host_key
@@ -45,6 +65,7 @@ login="${SUDO_USER:-ubuntu}"
 echo "$login" > /etc/helpagent/login
 grep -E '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[a-z0-9-]+) ' "$(getent passwd "$login" | cut -d: -f6)/.ssh/authorized_keys" > /etc/helpagent/admin_keys ||
   { echo "No SSH public key found for $login."; exit 1; }
+[ ! -f $key.pub ] || cat $key.pub >> /etc/helpagent/admin_keys
 [ -z "$2" ] || echo "$2" > /etc/helpagent/key_path
 chmod 644 /etc/helpagent/login /etc/helpagent/admin_keys
 [ ! -f /etc/helpagent/key_path ] || chmod 644 /etc/helpagent/key_path

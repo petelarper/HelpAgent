@@ -30,7 +30,13 @@ Copy a computer's command from the console and run it on your own machine. The i
 sudo bash server/setup.sh help.example.com '~/.ssh/my_key'
 ```
 
+## Console
+Select a computer to rename it, keep notes, list its router and printer, turn shell access off, send her an on-screen message, restart it (she sees a warning), update it or remove it. Buttons take effect at its next report, within a minute.
+
+**Browser terminal:** `server/setup.sh` asks you to choose a passphrase for a console SSH key. After first creating it, run the install command again on computers you added earlier so they trust the key.
+
 ## Security
+- The console can open shells, so keep its password private. The terminal also needs the passphrase. Someone who takes over the VM could capture the passphrase as you type it.
 - The enrollment code can only add computers. A computer's token can only send its own report and fetch its own tunnel key.
 - That key can only open its own port on the VM, bound to the VM itself: no shell, no reaching other computers.
 - Treat the VM and this repo as keys to her computers. Anyone who can push here can run code on them, so use two-factor authentication.

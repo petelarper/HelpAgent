@@ -16,7 +16,7 @@
   try {
     $old = Get-Content $config -Raw | ConvertFrom-Json
     if ($old.server -eq $server) {
-      Invoke-RestMethod "$server/api/tunnel" -Headers @{ Authorization = "Bearer $($old.token)" } | Out-Null
+      Invoke-RestMethod "$server/api/keys" -Headers @{ Authorization = "Bearer $($old.token)" } | Out-Null
       $enrolled = $true
     }
   } catch {}
@@ -33,12 +33,15 @@
   Start-Service sshd
   # Only the tunnel needs it, so nothing else on the network can reach it
   Disable-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue
-  if (-not $enrolled -and $reply.admin_keys) {
+  $token = (Get-Content $config -Raw | ConvertFrom-Json).token
+  $keys = (Invoke-RestMethod "$server/api/keys" -Headers @{ Authorization = "Bearer $token" }).admin_keys -split "`n"
+  if ($keys) {
     # Windows reads a different file for administrator accounts
     $shared = Join-Path $env:ProgramData 'ssh\administrators_authorized_keys'
     New-Item -ItemType Directory -Force "$env:USERPROFILE\.ssh" | Out-Null
     foreach ($file in @($shared, "$env:USERPROFILE\.ssh\authorized_keys")) {
-      Add-Content -Encoding ascii $file ("`n" + $reply.admin_keys)
+      $have = @(Get-Content $file -ErrorAction SilentlyContinue)
+      foreach ($key in $keys) { if ($key -and $have -notcontains $key) { Add-Content -Encoding ascii $file "`n$key" } }
     }
     icacls $shared /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null
   }

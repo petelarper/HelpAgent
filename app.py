@@ -54,12 +54,44 @@ def call(path, body=None):
         return json.loads(r.read(100000))
 
 
+MESSAGE_PS = ("Add-Type -AssemblyName PresentationFramework; "
+              "[System.Windows.MessageBox]::Show($env:HELP_TEXT, 'A message for you') | Out-Null")
+
+
+def action_command(action):
+    """The program to run for a console button. Only these fixed actions exist."""
+    do, win = action.get("do"), sys.platform == "win32"
+    if do == "message":
+        if win:
+            return ["powershell", "-NoProfile", "-NonInteractive", "-Command", MESSAGE_PS]
+        return ["osascript", "-e", "on run argv", "-e",
+                'display dialog (item 1 of argv) with title "A message for you" buttons {"OK"} default button 1',
+                "-e", "end run", str(action.get("text", ""))[:500]]
+    if do == "restart":
+        if win:
+            return ["shutdown", "/r", "/t", "300", "/c",
+                    "Your helper is restarting this computer in 5 minutes. Please save your work."]
+        # the normal macOS restart box, with a countdown she can cancel
+        return ["osascript", "-e", 'tell application "loginwindow" to \u00abevent aevtrrst\u00bb']
+    return None
+
+
+def act(action):
+    if action.get("do") == "update":
+        auto_update()  # the main loop restarts onto it
+        return
+    args = action_command(action)
+    if args:
+        env = dict(os.environ, HELP_TEXT=str(action.get("text", ""))[:500])
+        subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL, creationflags=collect.NO_WINDOW)
+
+
 def report(gear):
-    """Send one report. The reply lists the other gear to ping (router, printer...)."""
+    """Send one report. The reply has the gear to ping, any button presses, and whether shell is allowed."""
     info = collect.report()
     info.update(version=VERSION, user=getuser(),
                 gear=[{"name": g["name"], "online": collect.ping(g["host"])} for g in gear])
-    return call("/api/report", info).get("gear", [])
+    return call("/api/report", info)
 
 
 # ---- shell access: an outgoing SSH connection to your server ----
@@ -218,14 +250,19 @@ def running():
 
 
 def background():
-    gear, checked = [], time.time()
+    gear, shell, checked = [], True, time.time()
     while True:
         for step in ("report", "tunnel"):
             try:
                 if step == "report":
-                    gear = report(gear)
-                else:
+                    reply = report(gear)
+                    gear, shell = reply.get("gear", []), reply.get("shell", True)
+                    for action in reply.get("commands", []):
+                        act(action)
+                elif shell:
                     keep_tunnel()
+                else:
+                    stop_tunnel()
             except Exception as e:  # offline, or the server is down: try again later
                 print(step, "failed:", e)
         time.sleep(INTERVAL)

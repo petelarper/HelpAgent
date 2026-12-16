@@ -56,21 +56,22 @@ PLIST
   chmod 700 "$HOME/.ssh"
   # keep this computer's identity if it is already enrolled
   token="$(sed -n "s|.*\"server\": \"$server\", \"token\": \"\([A-Za-z0-9_-]*\)\".*|\1|p" "$data/config.json" 2>/dev/null || true)"
-  if [ -z "$token" ] || ! curl -fsS -o /dev/null -H "Authorization: Bearer $token" "$server/api/tunnel" 2>/dev/null; then
+  if [ -z "$token" ] || ! curl -fsS -o /dev/null -H "Authorization: Bearer $token" "$server/api/keys" 2>/dev/null; then
     name="$(printf '%s' "$name" | tr -cd "A-Za-z0-9 ._-")"
     reply="$(curl -fsS -H "Authorization: Bearer $code" --data "{\"name\": \"$name\"}" "$server/api/enroll" </dev/null)" ||
       fail "The server refused this computer. Copy the current command from the console."
     token="$(printf '%s' "$reply" | sed -n 's/.*"token": "\([A-Za-z0-9_-]*\)".*/\1/p')"
-    admin="$(printf '%s' "$reply" | sed -n 's/.*"admin_keys": "\([^"]*\)".*/\1/p')"
     [ -n "$token" ] || fail "The server sent an unexpected reply."
     (umask 077; printf '{"server": "%s", "token": "%s"}\n' "$server" "$token" > "$data/config.json")
-    # the administrator's keys, so the shell works without her password
-    touch "$HOME/.ssh/authorized_keys"
-    printf '%b\n' "$admin" | while IFS= read -r key; do
-      [ -z "$key" ] || grep -qxF "$key" "$HOME/.ssh/authorized_keys" || printf '\n%s\n' "$key" >> "$HOME/.ssh/authorized_keys"
-    done
-    chmod 600 "$HOME/.ssh/authorized_keys"
   fi
+  # the administrator's keys, so the shell works without her password
+  admin="$(curl -fsS -H "Authorization: Bearer $token" "$server/api/keys" </dev/null |
+    sed -n 's/.*"admin_keys": "\([^"]*\)".*/\1/p')"
+  touch "$HOME/.ssh/authorized_keys"
+  printf '%b\n' "$admin" | while IFS= read -r key; do
+    [ -z "$key" ] || grep -qxF "$key" "$HOME/.ssh/authorized_keys" || printf '\n%s\n' "$key" >> "$HOME/.ssh/authorized_keys"
+  done
+  chmod 600 "$HOME/.ssh/authorized_keys"
 
   echo "Turning on remote shell access for your helper. Enter this Mac's password if asked."
   sudo mkdir -p /etc/ssh/sshd_config.d

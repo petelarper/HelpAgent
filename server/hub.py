@@ -8,9 +8,11 @@
   hub.py gear NAME LABEL HOST   have that computer ping a router, printer...  (sudo)
   hub.py password          set a new admin password                        (sudo)
 """
-import base64, contextlib, fcntl, hashlib, hmac, json, os, re, secrets, shutil, subprocess, sys, tempfile, time
+import base64, contextlib, fcntl, hashlib, hmac, json, os, re, secrets, shutil, signal, struct, subprocess, sys
+import tempfile, termios, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 ETC = Path(os.environ.get("HELPHUB_ETC", "/etc/helpagent"))        # written only by root
 STATE = Path(os.environ.get("HELPHUB_STATE", "/var/lib/helpagent"))  # computers and reports
@@ -69,6 +71,8 @@ def setting(name, default=""):
 def keys():
     """For sshd: what each computer's tunnel key may do. Lines are rebuilt here, never copied."""
     for v in devices().values():
+        if not v.get("shell", True):
+            continue
         m = re.match(r"ssh-ed25519 [A-Za-z0-9+/=]+", v.get("public", ""))
         if m:
             print('restrict,port-forwarding,permitlisten="localhost:%d",command="/bin/false" %s'
@@ -149,6 +153,9 @@ def password():
 
 # ---- web ----
 
+USER = re.compile(r"[A-Za-z0-9._\\ -]{1,64}")
+
+
 def computers():
     vm = setting("url").split("//")[-1]
     key = setting("key_path")
@@ -156,13 +163,145 @@ def computers():
     out = []
     for i, v in devices().items():
         r = read(STATE / (i + ".json"), {})
-        user = r.get("user", "")
+        user = str(r.get("user", ""))
         ssh = ""
-        if re.fullmatch(r"[A-Za-z0-9._\\ -]{1,64}", user):
+        if USER.fullmatch(user) and v.get("shell", True):
             ssh = """ssh %s-o ProxyCommand="ssh %s-W %%h:%%p %s@%s" -p %d '%s'@localhost""" % (
                 identity, identity, setting("login", "ubuntu"), vm, v["port"], user)
-        out.append(dict(r, name=v["name"], online=time.time() - r.get("checked", 0) < 180, ssh=ssh))
+        out.append({"id": i, "name": v["name"], "notes": v.get("notes", ""), "gear": v["gear"],
+                    "shell": v.get("shell", True), "log": v.get("log", []), "ssh": ssh, "report": r,
+                    "waiting": [c["do"] for c in v.get("pending", [])],
+                    "online": time.time() - r.get("checked", 0) < 180})
     return out
+
+
+def note(v, text):
+    v["log"] = ([{"at": int(time.time()), "text": text}] + v.get("log", []))[:20]
+
+
+def change(body):
+    """A button or form in the console."""
+    with locked():
+        d = devices()
+        i = str(body.get("id"))
+        v, do = d[i], body.get("do")
+        if do == "save":
+            name = re.sub(r"[^\w .'-]", "", str(body["name"]))[:40].strip()
+            if not name or any(o["name"] == name for k, o in d.items() if k != i):
+                raise ValueError("Choose a name that no other computer has.")
+            gear_list = [{"name": str(g["name"]).strip()[:40], "host": str(g["host"]).strip()} for g in body["gear"]][:30]
+            if not all(g["name"] and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:-]{0,252}", g["host"]) for g in gear_list):
+                raise ValueError("Each device needs a name and an address such as 192.168.1.1")
+            v.update(name=name, notes=str(body.get("notes", ""))[:2000], gear=gear_list, shell=bool(body["shell"]))
+            note(v, "Settings saved")
+        elif do in ("message", "restart", "update"):
+            command = {"do": do}
+            if do == "message":
+                command["text"] = str(body.get("text", "")).strip()[:500]
+                if not command["text"]:
+                    raise ValueError("Write a message first.")
+            if len(v.get("pending", [])) >= 5:
+                raise ValueError("Several actions are already waiting for this computer.")
+            v.setdefault("pending", []).append(command)
+            note(v, {"message": "Message: " + command.get("text", ""), "restart": "Restart requested",
+                     "update": "Update check requested"}[do])
+        elif do == "remove":
+            del d[i]
+            (STATE / (i + ".json")).unlink(missing_ok=True)
+            (STATE / ("known_" + i)).unlink(missing_ok=True)
+        else:
+            raise ValueError("Unknown action.")
+        save_devices(d)
+    if do == "remove" or (do == "save" and not v["shell"]):
+        for t in list(terminals.values()):
+            if t.device == i:
+                t.close()
+
+
+# ---- browser terminal: ssh from this server into a computer ----
+
+terminals = {}
+
+
+class Terminal:
+    def __init__(self, i, cols, rows):
+        v = devices()[i]
+        user = str(read(STATE / (i + ".json"), {}).get("user", ""))
+        key = STATE / "console_key"
+        if not v.get("shell", True):
+            raise ValueError("Shell access is turned off for this computer.")
+        if not key.exists():
+            raise ValueError("The console has no SSH key yet. Run server/setup.sh in a terminal.")
+        if not USER.fullmatch(user):
+            raise ValueError("This computer has not reported in yet.")
+        if sum(not t.closed for t in list(terminals.values())) >= 4:
+            raise ValueError("Too many terminals are open.")
+        self.device, self.data, self.closed, self.seen = i, b"", False, time.time()
+        self.changed = threading.Condition()
+        self.fd, child = os.openpty()
+        self.resize(cols, rows)
+        args = ["setsid", "-c", "ssh", "-F", "/dev/null", "-i", str(key), "-o", "IdentitiesOnly=yes",
+                "-o", 'UserKnownHostsFile="%s"' % (STATE / ("known_" + i)), "-o", "StrictHostKeyChecking=accept-new",
+                "-o", "PreferredAuthentications=publickey", "-p", str(int(v["port"])), "-l", user, "localhost"]
+        self.proc = subprocess.Popen(args, stdin=child, stdout=child, stderr=child,
+                                     env={"TERM": "xterm-256color", "PATH": os.environ.get("PATH", os.defpath)})
+        os.close(child)
+        threading.Thread(target=self.pump, daemon=True).start()
+
+    def pump(self):
+        while True:
+            try:
+                chunk = os.read(self.fd, 4096)
+            except OSError:
+                chunk = b""
+            with self.changed:
+                while len(self.data) > 500000 and not self.closed:
+                    self.changed.wait(1)
+                self.data += chunk
+                self.closed = self.closed or not chunk
+                self.changed.notify_all()
+            if not chunk:
+                return
+
+    def take(self, wait=20):
+        with self.changed:
+            self.seen = time.time()
+            self.changed.wait_for(lambda: self.data or self.closed, wait)
+            out, self.data = self.data, b""
+            self.seen = time.time()
+            self.changed.notify_all()
+            return out, self.closed
+
+    def resize(self, cols, rows):
+        size = struct.pack("HHHH", max(5, min(int(rows), 200)), max(20, min(int(cols), 500)), 0, 0)
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, size)
+
+    def close(self):
+        with self.changed:
+            self.closed = True
+            self.changed.notify_all()
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(self.proc.pid, signal.SIGKILL)
+
+
+def reap():
+    """End terminals whose browser tab has gone away."""
+    while True:
+        time.sleep(10)
+        for sid, t in list(terminals.items()):
+            if time.time() - t.seen > 60:
+                t.close()
+                t.proc.wait()
+                os.close(t.fd)
+                terminals.pop(sid, None)
+
+
+STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
+          "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+          "/xterm.js": ("xterm.js", "text/javascript"),
+          "/addon-fit.js": ("addon-fit.js", "text/javascript"),
+          "/xterm.css": ("xterm.css", "text/css")}
+CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -177,7 +316,8 @@ class Handler(BaseHTTPRequestHandler):
         for k, v in extra:
             self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(data)
+        with contextlib.suppress(ConnectionError):  # the browser tab went away
+            self.wfile.write(data)
 
     def device(self):
         """Which computer is calling. It can only ever reach its own record."""
@@ -199,20 +339,58 @@ class Handler(BaseHTTPRequestHandler):
             return False
 
     def do_GET(self):
-        if self.path == "/api/tunnel":
+        url = urlsplit(self.path)
+        if url.path in ("/api/tunnel", "/api/keys"):
             i, v = self.device()
             if not i:
                 return self.reply(403, {"error": "forbidden"})
-            return self.reply(200, {"port": v["port"], "key": v["key"],
-                                    "host_key": (ETC / "host_key").read_text().strip(),
+            if url.path == "/api/keys":
+                return self.reply(200, {"admin_keys": setting("admin_keys")})
+            if not v.get("shell", True):
+                return self.reply(409, {"error": "shell access is off"})
+            return self.reply(200, {"port": v["port"], "key": v["key"], "host_key": setting("host_key"),
                                     "ssh_port": int(os.environ.get("HELPHUB_SSH_PORT", "22"))})
-        if self.path not in ("/", "/api/all"):
-            return self.reply(404, {"error": "not found"})
         if not self.admin():
             return self.reply(401, {"error": "sign in"}, extra=[("WWW-Authenticate", 'Basic realm="Help Agent"')])
-        if self.path == "/":
-            return self.reply(200, (HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
-        self.reply(200, {"computers": computers(), "install": install_commands()})
+        if url.path in STATIC:
+            name, kind = STATIC[url.path]
+            return self.reply(200, (HERE / name).read_bytes(), kind, [("Content-Security-Policy", CSP)])
+        if url.path == "/api/all":
+            return self.reply(200, {"computers": computers(), "install": install_commands()})
+        if url.path == "/api/term/read" and self.headers.get("X-Help") == "1":
+            t = terminals.get(parse_qs(url.query).get("sid", [""])[0])
+            if not t:
+                return self.reply(200, {"data": "", "closed": True})
+            data, closed = t.take()
+            return self.reply(200, {"data": base64.b64encode(data).decode(), "closed": closed})
+        self.reply(404, {"error": "not found"})
+
+    def console_post(self, path):
+        # other websites cannot send this header, so they cannot press buttons with your sign-in
+        if not self.admin() or self.headers.get("X-Help") != "1":
+            return self.reply(403, {"error": "forbidden"})
+        try:
+            body = self.body()
+            if path == "/api/device":
+                change(body)
+                return self.reply(200, {})
+            if path == "/api/term/open":
+                sid = secrets.token_urlsafe(18)
+                terminals[sid] = Terminal(str(body["id"]), body["cols"], body["rows"])
+                return self.reply(200, {"sid": sid})
+            t = terminals[body["sid"]]
+            if path == "/api/term/write":
+                os.write(t.fd, str(body["data"]).encode())
+            elif path == "/api/term/resize":
+                t.resize(body["cols"], body["rows"])
+            elif path == "/api/term/close":
+                t.close()
+            else:
+                return self.reply(404, {"error": "not found"})
+            self.reply(200, {})
+        except (KeyError, ValueError, TypeError, AttributeError, OSError) as e:
+            message = str(e) if isinstance(e, ValueError) else "That did not work. Reload the page."
+            self.reply(400, {"error": message})
 
     def body(self):
         length = int(self.headers.get("Content-Length", 0))
@@ -231,6 +409,8 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, AttributeError, TypeError):
                 return self.reply(400, {"error": "could not add this computer"})
             return self.reply(200, {"token": token, "admin_keys": setting("admin_keys")})
+        if self.path.startswith(("/api/device", "/api/term/")):
+            return self.console_post(self.path)
         i, v = self.device()
         if not i or self.path != "/api/report":
             return self.reply(403, {"error": "forbidden"})
@@ -240,7 +420,16 @@ class Handler(BaseHTTPRequestHandler):
             write(STATE / (i + ".json"), json.dumps(r), 0o600)
         except (ValueError, TypeError):
             return self.reply(400, {"error": "bad report"})
-        self.reply(200, {"gear": v["gear"]})
+        with locked():
+            d = devices()
+            v = d.get(i)
+            if not v:
+                return self.reply(403, {"error": "forbidden"})
+            waiting = v.pop("pending", [])
+            if waiting:
+                note(v, "Sent to the computer: " + ", ".join(c["do"] for c in waiting))
+                save_devices(d)
+        self.reply(200, {"gear": v["gear"], "shell": v.get("shell", True), "commands": waiting})
 
     def log_message(self, *args):
         pass
@@ -250,6 +439,7 @@ def main():
     commands = {"commands": commands_, "new-code": new_code, "remove": remove, "gear": gear,
                 "password": password, "keys": keys}
     if sys.argv[1:2] == ["serve"]:
+        threading.Thread(target=reap, daemon=True).start()
         ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
     elif len(sys.argv) > 1 and sys.argv[1] in commands:
         commands[sys.argv[1]](*sys.argv[2:])

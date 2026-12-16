@@ -2,73 +2,38 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Help Agent admin</title>
+<link rel="stylesheet" href="/xterm.css">
 <style>
   :root { --bg:#faf9f6; --card:#fff; --ink:#1c1b19; --dim:#65625c; --line:#e4e1da; --ok:#1d6b3f; --bad:#a3400f; }
   @media (prefers-color-scheme: dark) {
     :root { --bg:#151513; --card:#1e1e1b; --ink:#f0eee8; --dim:#a5a29a; --line:#33322e; --ok:#6fcf97; --bad:#f2a26b; }
   }
-  body { margin:0; background:var(--bg); color:var(--ink); font:19px/1.5 system-ui, sans-serif; }
-  main { max-width:640px; margin:0 auto; padding:32px 16px; }
-  h1 { font-size:2rem; margin:0 0 24px; }
-  section { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px; margin-bottom:16px; }
-  h2 { font-size:1.35rem; margin:0; }
-  p { margin:4px 0; }
-  .ok { color:var(--ok); } .bad { color:var(--bad); }
-  .dim, footer { color:var(--dim); font-size:.85rem; }
-  dl { display:grid; grid-template-columns:auto 1fr; gap:2px 16px; margin:14px 0 0; font-size:.95rem; }
-  dt { color:var(--dim); } dd { margin:0; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui, sans-serif; }
+  main { max-width:860px; margin:0 auto; padding:28px 16px; }
+  h1 { font-size:1.7rem; margin:0 0 4px; } h2 { font-size:1.2rem; margin:0; } h3 { font-size:1rem; margin:0 0 10px; }
+  a { color:inherit; } p { margin:4px 0; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:18px; margin-top:16px; }
+  a.card { display:block; text-decoration:none; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); } .dim { color:var(--dim); font-size:.9rem; }
+  dl { display:grid; grid-template-columns:auto 1fr; gap:2px 16px; margin:12px 0 0; }
+  dt { color:var(--dim); } dd { margin:0; overflow-wrap:anywhere; }
   code { user-select:all; overflow-wrap:anywhere; }
+  input[type=text], textarea { box-sizing:border-box; width:100%; font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:7px 9px; }
+  label { display:block; margin:10px 0 0; }
+  .row { display:flex; gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center; }
+  .row input[type=text] { flex:1; width:auto; min-width:140px; }
+  button { font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:6px; padding:6px 14px; cursor:pointer; }
+  button.bad { color:var(--bad); }
+  #term { height:420px; margin-top:10px; background:#000; border-radius:6px; padding:6px; }
+  [hidden] { display:none; }
 </style>
 <main>
-  <h1>How things are</h1>
-  <div id="list"><p>Checking…</p></div>
+  <h1>Help Agent</h1>
+  <p id="summary" class="dim">Loading…</p>
+  <div id="list"></div>
+  <div id="device" hidden></div>
   <section id="add" hidden><h2>Add a computer</h2><p class="dim">Mac, in Terminal</p><p><code id="mac"></code></p><p class="dim">Windows, in PowerShell as administrator</p><p><code id="win"></code></p></section>
-  <footer id="foot"></footer>
 </main>
-<script>
-const el = (tag, text, cls) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; };
-const onOff = v => v === undefined ? undefined : v ? "On" : "Off";
-const ago = t => { const m = Math.round((Date.now() / 1000 - t) / 60); return m < 2 ? "just now" : m < 120 ? m + " minutes ago" : m < 2880 ? Math.round(m / 60) + " hours ago" : Math.round(m / 1440) + " days ago"; };
-
-function card(c) {
-  const s = el("section");
-  s.append(el("h2", c.name));
-  if (!c.online) s.append(el("p", c.checked ? "Offline. Last seen " + ago(c.checked) + "." : "Offline. Never seen yet.", "bad"));
-  else if (!c.checked) s.append(el("p", "Checking…"));
-  else if (!c.problems.length && (c.gear || []).every(g => g.online)) s.append(el("p", "Everything looks fine.", "ok"));
-  if (c.online) for (const p of c.problems || []) s.append(el("p", p, "bad"));
-  for (const g of c.gear || []) s.append(el("p", g.name + ": " + (g.online ? "connected" : "not answering"), g.online ? "ok" : "bad"));
-  const rows = [
-    ["System", c.os],
-    ["Agent version", c.version],
-    ["Storage", c.disk_total_gb && c.disk_free_gb + " GB free of " + c.disk_total_gb + " GB"],
-    ["Battery", c.battery === undefined ? undefined : c.battery + "%" + (c.power ? ", " + c.power : "")],
-    ["Updates waiting", c.updates],
-    ["Virus protection", onOff(c.antivirus)],
-    ["Firewall", onOff(c.firewall)],
-    ["Disk encryption", onOff(c.encrypted)],
-    ["Days since restart", c.uptime_days],
-    ["Printers", c.printers && c.printers.map(p => p.name).join(", ")],
-    ["Shell", c.ssh && el("code", c.ssh)],
-  ];
-  const dl = el("dl");
-  for (const [k, v] of rows) if (v !== undefined && v !== "" && v !== null) { const d = el("dd"); d.append(v); dl.append(el("dt", k), d); }
-  s.append(dl);
-  return s;
-}
-
-async function load() {
-  try {
-    const d = await (await fetch("/api/all")).json();
-    document.getElementById("list").replaceChildren(...(d.computers.length ? d.computers.map(card) : [el("p", "No computers added yet.")]));
-    
-    document.getElementById("mac").textContent = d.install.mac;
-    document.getElementById("win").textContent = d.install.windows;
-    document.getElementById("add").hidden = false;
-  } catch {
-    document.getElementById("list").replaceChildren(el("p", "Cannot reach the server.", "bad"));
-  }
-  setTimeout(load, 15000);
-}
-load();
-</script>
+<script src="/xterm.js"></script>
+<script src="/addon-fit.js"></script>
+<script src="/app.js"></script>

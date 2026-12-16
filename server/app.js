@@ -1,0 +1,148 @@
+// Everything a computer reports is shown as text, never as HTML.
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const onOff = v => v === undefined ? undefined : v ? "On" : "Off";
+const ago = t => { const m = Math.round((Date.now() / 1000 - t) / 60); return m < 2 ? "just now" : m < 120 ? m + " minutes ago" : m < 2880 ? Math.round(m / 60) + " hours ago" : Math.round(m / 1440) + " days ago"; };
+let computers = [], shown = null, terminal = null;
+
+async function api(path, body) {
+  const r = await fetch(path, { method: body ? "POST" : "GET", headers: { "X-Help": "1" }, body: body && JSON.stringify(body) });
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error || "Request failed");
+  return data;
+}
+
+const list = v => Array.isArray(v) ? v : [];
+function health(c) {
+  const r = c.report, out = [];
+  if (!c.online) return [el("p", { className: "bad", textContent: r.checked ? "Offline. Last seen " + ago(r.checked) + "." : "Offline. Never seen yet." })];
+  for (const p of list(r.problems)) out.push(el("p", { className: "bad", textContent: p }));
+  for (const g of list(r.gear)) out.push(el("p", { className: g.online ? "ok" : "bad", textContent: g.name + ": " + (g.online ? "connected" : "not answering") }));
+  if (!list(r.problems).length && list(r.gear).every(g => g.online)) out.unshift(el("p", { className: "ok", textContent: "Everything looks fine." }));
+  return out;
+}
+
+function details(c) {
+  const r = c.report, dl = el("dl");
+  const rows = [["System", r.os], ["User", r.user], ["Storage", r.disk_total_gb && r.disk_free_gb + " GB free of " + r.disk_total_gb + " GB"],
+    ["Battery", r.battery === undefined ? undefined : r.battery + "%" + (r.power ? ", " + r.power : "")], ["Updates waiting", r.updates],
+    ["Virus protection", onOff(r.antivirus)], ["Firewall", onOff(r.firewall)], ["Disk encryption", onOff(r.encrypted)],
+    ["Days since restart", r.uptime_days], ["Printers", list(r.printers).map(p => p.name).join(", ") || undefined],
+    ["Agent version", r.version], ["Shell from your computer", c.ssh ? el("code", { textContent: c.ssh }) : undefined]];
+  for (const [k, v] of rows) if (v !== undefined && v !== "") dl.append(el("dt", { textContent: k }), el("dd", {}, v));
+  return dl;
+}
+
+function status(c) {
+  const box = $("status");
+  box.replaceChildren(el("h2", { textContent: c.name }), ...health(c), details(c));
+  if (c.waiting.length) box.append(el("p", { className: "dim", textContent: "Waiting for the computer: " + c.waiting.join(", ") }));
+  $("log").replaceChildren(...c.log.map(e => el("p", { className: "dim", textContent: ago(e.at) + ": " + e.text })));
+}
+
+async function send(body, done) {
+  const note = $("note");
+  try { await api("/api/device", body); note.className = "ok"; note.textContent = done; await load(); }
+  catch (e) { note.className = "bad"; note.textContent = e.message; }
+}
+
+// The settings page is built once, so refreshing never overwrites what you are typing.
+function open(c) {
+  const name = el("input", { type: "text", value: c.name }), notes = el("textarea", { rows: 3, value: c.notes });
+  const shell = el("input", { type: "checkbox", checked: c.shell }), gear = el("div");
+  const addGear = (g = { name: "", host: "" }) => {
+    const row = el("div", { className: "row" }, el("input", { type: "text", value: g.name, placeholder: "Router" }), el("input", { type: "text", value: g.host, placeholder: "192.168.1.1" }));
+    row.append(el("button", { textContent: "Delete", onclick: () => row.remove() }));
+    gear.append(row);
+  };
+  c.gear.forEach(addGear);
+  const save = () => send({ id: c.id, do: "save", name: name.value, notes: notes.value, shell: shell.checked,
+    gear: [...gear.children].map(r => { const [n, h] = r.querySelectorAll("input"); return { name: n.value, host: h.value }; }).filter(g => g.name || g.host) }, "Saved.");
+  const message = el("input", { type: "text", placeholder: "A message to show on their screen", maxLength: 500 });
+  const button = (textContent, onclick, className = "") => el("button", { textContent, onclick, className });
+
+  $("device").replaceChildren(
+    el("p", {}, el("a", { href: "#", textContent: "← All computers" })),
+    el("section", { id: "status" }),
+    el("section", {}, el("h3", { textContent: "Controls" }),
+      el("div", { className: "row" }, message, button("Send", () => send({ id: c.id, do: "message", text: message.value }, "Message queued.").then(() => message.value = ""))),
+      el("div", { className: "row" },
+        button("Restart computer", () => confirm("Restart " + c.name + "?") && send({ id: c.id, do: "restart" }, "Restart queued.")),
+        button("Check for agent update", () => send({ id: c.id, do: "update" }, "Queued.")),
+        button("Remove", () => confirm("Remove " + c.name + " from the console?") && send({ id: c.id, do: "remove" }, "Removed.").then(() => location.hash = ""), "bad")),
+      el("p", { id: "note" })),
+    el("section", {}, el("h3", { textContent: "Terminal" }),
+      el("div", { className: "row" }, button("Open shell", () => startTerminal(c.id)), button("Close", stopTerminal)),
+      el("p", { id: "termnote", className: "dim", textContent: "You will be asked for your key passphrase." }),
+      el("div", { id: "term", hidden: true })),
+    el("section", {}, el("h3", { textContent: "Settings" }),
+      el("label", {}, "Name", name), el("label", {}, "Notes", notes),
+      el("label", {}, shell, " Allow shell access"),
+      el("label", { textContent: "Other devices this computer checks" }), gear,
+      el("div", { className: "row" }, button("Add device", () => addGear()), button("Save", save))),
+    el("section", {}, el("h3", { textContent: "Activity" }), el("div", { id: "log" })));
+  status(c);
+}
+
+async function startTerminal(id) {
+  stopTerminal();
+  const box = $("term"); box.hidden = false;
+  const term = new Terminal({ fontSize: 14, cursorBlink: true }), fit = new FitAddon.FitAddon();
+  term.loadAddon(fit); term.open(box); fit.fit(); term.focus();
+  const me = terminal = { term, sid: null };
+  try { me.sid = (await api("/api/term/open", { id, cols: term.cols, rows: term.rows })).sid; }
+  catch (e) { term.write(e.message); return; }
+  if (terminal !== me) return api("/api/term/close", { sid: me.sid });
+  // send keystrokes one request at a time, so they arrive in order
+  let queue = "", busy = false;
+  term.onData(async d => {
+    queue += d;
+    if (busy) return;
+    busy = true;
+    while (queue && terminal === me) { const data = queue.slice(0, 8000); queue = queue.slice(8000); await api("/api/term/write", { sid: me.sid, data }).catch(() => queue = ""); }
+    busy = false;
+  });
+  term.onResize(({ cols, rows }) => api("/api/term/resize", { sid: me.sid, cols, rows }).catch(() => {}));
+  me.resize = () => fit.fit(); addEventListener("resize", me.resize);
+  while (terminal === me) {
+    let r;
+    try { r = await api("/api/term/read?sid=" + encodeURIComponent(me.sid)); }
+    catch { r = { data: "", closed: true }; }
+    term.write(Uint8Array.from(atob(r.data), ch => ch.charCodeAt(0)));
+    if (r.closed) { term.write("\r\n[closed]\r\n"); break; }
+  }
+}
+
+function stopTerminal() {
+  if (!terminal) return;
+  const t = terminal; terminal = null;
+  if (t.sid) api("/api/term/close", { sid: t.sid }).catch(() => {});
+  removeEventListener("resize", t.resize);
+  t.term.dispose();
+  if ($("term")) $("term").hidden = true;
+}
+
+function render() {
+  const id = location.hash.slice(1), c = computers.find(c => c.id === id);
+  $("list").hidden = $("add").hidden = !!c;
+  $("device").hidden = !c;
+  if (c) { if (shown !== id) { stopTerminal(); shown = id; open(c); } else status(c); return; }
+  stopTerminal(); shown = null; $("device").replaceChildren();
+  $("list").replaceChildren(...computers.map(c => el("a", { className: "card", href: "#" + c.id },
+    el("section", {}, el("h2", { textContent: c.name }), ...health(c),
+      el("p", { className: "dim", textContent: c.notes })))));
+}
+
+async function load() {
+  try {
+    const d = await api("/api/all");
+    computers = d.computers;
+    const on = computers.filter(c => c.online).length, bad = computers.filter(c => c.online && list(c.report.problems).length).length;
+    $("summary").textContent = computers.length ? `${on} of ${computers.length} online, ${bad} with problems` : "No computers added yet.";
+    $("mac").textContent = d.install.mac; $("win").textContent = d.install.windows;
+    render();
+  } catch { $("summary").textContent = "Cannot reach the server."; }
+}
+addEventListener("hashchange", render);
+load();
+setInterval(load, 10000);

@@ -37,6 +37,11 @@ class Tests(unittest.TestCase):
         app.VERSION_URL = "http://127.0.0.1:1/x"
         self.assertFalse(app.auto_update())
 
+    def test_only_fixed_actions(self):
+        self.assertIsNone(app.action_command({"do": "rm -rf /"}))
+        text = '"; do shell script "id'
+        self.assertEqual(app.action_command({"do": "message", "text": text})[-1], text if sys.platform != "win32" else app.MESSAGE_PS)
+
     def test_update(self):
         self.assertEqual(app.install_update(bundle("99.0")), "99.0")
         for bad in (bundle("0.1"), bundle("99.1", "def ("), b"not a zip"):
