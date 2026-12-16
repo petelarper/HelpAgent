@@ -1,0 +1,8 @@
+__pycache__/
+build/
+dist/
+.buildvenv/
+*.dmg
+*.exe
+*.log
+config.json
