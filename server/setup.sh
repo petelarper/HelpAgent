@@ -26,7 +26,8 @@ host="$1"
 
 export NEEDRESTART_MODE=l   # don't restart the VM's other services
 if [ $web = nginx ]; then extra=certbot; else extra=caddy; fi
-apt-get update -q && apt-get install -qy $extra python3 openssh-server openssh-client curl
+apt-get update -q || echo "Some package sources failed to refresh; continuing."
+apt-get install -qy $extra python3 openssh-server openssh-client curl
 id helpagent >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin helpagent
 id hatunnel >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin hatunnel
 usermod -p '*' hatunnel   # no password, but keys are allowed
