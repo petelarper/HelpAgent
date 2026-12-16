@@ -2,13 +2,24 @@
 
 Live health summaries of a relative's Mac and Windows PC: online status, storage, battery, updates, security and problems in plain English.
 
-## Install on her computers
-Download from [the latest release](https://github.com/petelarper/HelpAgent/releases/latest).
+## Install (one line)
+**Mac**, in Terminal:
+```bash
+curl -fsSL https://raw.githubusercontent.com/petelarper/HelpAgent/main/install.sh | bash
+```
+**Windows**, in PowerShell:
+```powershell
+irm https://raw.githubusercontent.com/petelarper/HelpAgent/main/install.ps1 | iex
+```
+Either one installs the app, starts it in the background and opens the status page. It starts again at login, comes back if it stops, and checks for a new version every time it opens and every 6 hours. If the firewall asks, allow it.
 
-- **Mac:** open `HelpAgent.dmg`, drag to Applications, open it. If macOS blocks it: System Settings → Privacy & Security → Open Anyway.
-- **Windows:** put `HelpAgent.exe` somewhere permanent (such as Documents) and open it. If SmartScreen appears: More info → Run anyway.
+It runs while someone is logged in, and not while the computer is asleep.
 
-If the firewall asks, allow Help Agent. It then starts at login and checks for a new version every time it opens, and every 6 hours.
+You can also download `HelpAgent.dmg` or `HelpAgent.exe` from [the latest release](https://github.com/petelarper/HelpAgent/releases/latest). These are unsigned, so macOS or Windows will warn you the first time.
+
+## Uninstall
+- **Mac:** `launchctl bootout gui/$(id -u)/local.helpagent; rm ~/Library/LaunchAgents/local.helpagent.plist`, then delete `HelpAgent.app`.
+- **Windows:** `Unregister-ScheduledTask HelpAgent -Confirm:$false; Stop-Process -Name HelpAgent; Remove-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run HelpAgent`, then delete `%LOCALAPPDATA%\Programs\HelpAgent`.
 
 ## See her computers from yours
 1. Install [Tailscale](https://tailscale.com) on your computer and hers, in the same tailnet.

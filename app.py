@@ -191,7 +191,7 @@ def start_at_login():
         elif sys.platform == "darwin":
             plist = Path.home() / "Library" / "LaunchAgents" / "local.helpagent.plist"
             plist.parent.mkdir(parents=True, exist_ok=True)
-            plist.write_bytes(plistlib.dumps({"Label": "local.helpagent", "RunAtLoad": True,
+            plist.write_bytes(plistlib.dumps({"Label": "local.helpagent", "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False},
                                               "ProgramArguments": [sys.executable, "--background"]}))
     except OSError as e:
         print("Could not set Help Agent to start at login:", e)
@@ -323,6 +323,8 @@ def selftest():
 def main():
     if "--selftest" in sys.argv:
         return selftest()
+    if "--background" in sys.argv and running():
+        return  # the keep-alive task found it already running
     url = "http://127.0.0.1:%d" % PORT
     if auto_update():  # checked on every open, before anything appears
         os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
@@ -337,7 +339,7 @@ def main():
     try:
         serve("127.0.0.1")
     except OSError:
-        return ask_running_copy()  # already running
+        return  # already running
     try:
         last_seen.update(json.loads((DATA / "last-seen.json").read_text()))
     except (OSError, ValueError):
