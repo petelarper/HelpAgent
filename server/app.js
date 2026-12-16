@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
 const onOff = v => v === undefined ? undefined : v ? "On" : "Off";
 const ago = t => { const m = Math.round((Date.now() / 1000 - t) / 60); return m < 2 ? "just now" : m < 120 ? m + " minutes ago" : m < 2880 ? Math.round(m / 60) + " hours ago" : Math.round(m / 1440) + " days ago"; };
-let computers = [], commands = [], shown = null, terminal = null, folder = null;
+let computers = [], commands = [], shown = null, terminal = null, folder = null, screenTimer = null;
 
 async function api(path, body) {
   const r = await fetch(path, { method: body ? "POST" : "GET", headers: { "X-Help": "1" }, body: body && JSON.stringify(body) });
@@ -167,6 +167,10 @@ function open(c) {
       el("div", { className: "row" }, button("Open shell", () => startTerminal(c.id)), button("Close", stopTerminal)),
       el("p", { id: "termnote", className: "dim", textContent: "You will be asked for your key passphrase." }),
       el("div", { id: "term", hidden: true })),
+    el("section", {}, el("h3", { textContent: "Screen" }),
+      el("div", { className: "row" }, button("Show screen", startScreen), button("Stop", stopScreen)),
+      el("p", { className: "dim" }, "A snapshot every couple of seconds, not live control."),
+      el("p", { id: "screennote", className: "dim" }), el("img", { id: "screen", hidden: true })),
     el("section", {}, el("h3", { textContent: "Saved commands" }), el("div", { id: "saved" }),
       el("label", {}, "New command", cmdName), cmdText,
       el("div", { className: "row" }, button("Save command", async () => { if (await saveCommand({ name: cmdName.value, command: cmdText.value })) cmdName.value = cmdText.value = ""; })),
@@ -219,10 +223,35 @@ async function startTerminal(id) {
   }
 }
 
+async function startScreen() {
+  stopScreen();
+  if (!terminal || !terminal.sid) return $("screennote").textContent = "Open a shell first.";
+  const sid = terminal.sid, img = $("screen"), note = $("screennote");
+  const tick = async () => {
+    try {
+      const r = await fetch("/api/screen?sid=" + encodeURIComponent(sid), { headers: { "X-Help": "1" } });
+      if (!r.ok) { note.textContent = (await r.json()).error; img.hidden = true; return; }
+      const url = URL.createObjectURL(await r.blob()), old = img.src;
+      img.src = url; img.hidden = false; note.textContent = "";
+      if (old) URL.revokeObjectURL(old);
+    } catch { note.textContent = "Lost the connection."; }
+  };
+  tick();
+  screenTimer = setInterval(tick, 2500);
+}
+
+function stopScreen() {
+  clearInterval(screenTimer); screenTimer = null;
+  const img = $("screen"); if (!img) return;
+  if (img.src) URL.revokeObjectURL(img.src);
+  img.src = ""; img.hidden = true;
+}
+
 function stopTerminal() {
   if (!terminal) return;
   const t = terminal; terminal = null;
   if (t.sid) api("/api/term/close", { sid: t.sid }).catch(() => {});
+  stopScreen();
   removeEventListener("resize", t.resize);
   t.term.dispose();
   if ($("term")) $("term").hidden = true;

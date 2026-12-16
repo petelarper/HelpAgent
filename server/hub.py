@@ -8,7 +8,7 @@
   hub.py gear NAME LABEL HOST   have that computer ping a router, printer...  (sudo)
   hub.py password          set a new admin password                        (sudo)
 """
-import base64, contextlib, fcntl, hashlib, hmac, json, os, re, secrets, shutil, signal, struct, subprocess, sys
+import base64, binascii, contextlib, fcntl, hashlib, hmac, json, os, re, secrets, shutil, signal, struct, subprocess, sys
 import tempfile, termios, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -21,6 +21,15 @@ STATE = Path(os.environ.get("HELPHUB_STATE", "/var/lib/helpagent"))  # computers
 HERE = Path(__file__).resolve().parent
 PORT = int(os.environ.get("HELPHUB_PORT", "8767"))
 FIRST_TUNNEL_PORT = 22001
+MAC_SCREEN = "screencapture -x -t png - | base64"
+WINDOWS_SCREEN = ("powershell -NoProfile -NonInteractive -Command "
+                  "\"Add-Type -AssemblyName System.Windows.Forms,System.Drawing; "
+                  "$b=[Windows.Forms.SystemInformation]::VirtualScreen; "
+                  "$bmp=New-Object Drawing.Bitmap $b.Width,$b.Height; "
+                  "$g=[Drawing.Graphics]::FromImage($bmp); "
+                  "$g.CopyFromScreen($b.Location,[Drawing.Point]::Empty,$b.Size); "
+                  "$m=New-Object IO.MemoryStream; $bmp.Save($m,[Drawing.Imaging.ImageFormat]::Png); "
+                  "[Convert]::ToBase64String($m.ToArray())\"")
 RAW = "https://raw.githubusercontent.com/petelarper/HelpAgent/main/"
 
 
@@ -276,6 +285,9 @@ class Terminal:
             raise ValueError("This computer has not reported in yet.")
         if sum(not t.closed for t in list(terminals.values())) >= 4:
             raise ValueError("Too many terminals are open.")
+        os_name = str(read(STATE / (i + ".json"), {}).get("os", ""))
+        self.screen_cmd = (WINDOWS_SCREEN if "windows" in os_name.lower() else
+                           MAC_SCREEN if "mac" in os_name.lower() else None)
         self.device, self.data, self.closed, self.seen = i, b"", False, time.time()
         self.changed = threading.Condition()
         self.fd, child = os.openpty()
@@ -289,6 +301,22 @@ class Terminal:
                                      env={"TERM": "xterm-256color", "PATH": os.environ.get("PATH", os.defpath)})
         os.close(child)
         threading.Thread(target=self.pump, daemon=True).start()
+
+    def screenshot(self):
+        """A single view-only image of the screen, not a remote-control session."""
+        if not self.screen_cmd:
+            raise ValueError("Screen view is not available for this computer.")
+        if self.closed or not self.socket.exists():
+            raise ValueError("Open a shell and enter your passphrase first.")
+        args = ["ssh", "-F", "/dev/null", "-o", 'ControlPath="%s"' % self.socket, "-o", "ControlMaster=no",
+                "-o", "BatchMode=yes"] + self.target + [self.screen_cmd]
+        r = subprocess.run(args, capture_output=True, timeout=20)
+        if r.returncode != 0 or not r.stdout:
+            raise ValueError("Could not capture the screen.")
+        try:
+            return base64.b64decode(r.stdout, validate=False)
+        except (binascii.Error, ValueError):
+            raise ValueError("The computer sent something that was not an image.")
 
     def files(self):
         """File access reuses this terminal's connection, so it works only after your passphrase."""
@@ -408,6 +436,14 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/all":
             return self.reply(200, {"computers": computers(), "install": install_commands(),
                                     "commands": saved_commands()})
+        if url.path == "/api/screen" and self.headers.get("X-Help") == "1":
+            t = terminals.get(parse_qs(url.query).get("sid", [""])[0])
+            if not t:
+                return self.reply(409, {"error": "Open a shell and enter your passphrase first."})
+            try:
+                return self.reply(200, t.screenshot(), "image/png")
+            except ValueError as e:
+                return self.reply(409, {"error": str(e)})
         if url.path == "/api/term/read" and self.headers.get("X-Help") == "1":
             t = terminals.get(parse_qs(url.query).get("sid", [""])[0])
             if not t:
