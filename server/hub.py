@@ -14,6 +14,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from sftp import SFTP
+
 ETC = Path(os.environ.get("HELPHUB_ETC", "/etc/helpagent"))        # written only by root
 STATE = Path(os.environ.get("HELPHUB_STATE", "/var/lib/helpagent"))  # computers and reports
 HERE = Path(__file__).resolve().parent
@@ -218,6 +220,44 @@ def change(body):
                 t.close()
 
 
+def saved_commands():
+    return read(STATE / "commands.json", [])
+
+
+def change_commands(body):
+    with locked():
+        saved = saved_commands()
+        if body.get("do") == "delete":
+            saved = [c for c in saved if c["id"] != body.get("id")]
+        else:
+            name, command = str(body["name"]).strip()[:60], str(body["command"]).strip()[:4000]
+            if not name or not command:
+                raise ValueError("A saved command needs a name and a command.")
+            if len(saved) >= 100:
+                raise ValueError("Delete a saved command first.")
+            saved.append({"id": secrets.token_hex(6), "name": name, "command": command})
+        write(STATE / "commands.json", json.dumps(saved, indent=1), 0o600)
+
+
+def file_action(body):
+    with terminals[body["sid"]].files() as files:
+        do, path = body["do"], str(body.get("path") or ".")
+        if do == "list":
+            path = files.realpath(path)
+            return {"path": path, "files": files.listdir(path)}
+        if do == "delete":
+            files.remove(path)
+        elif do == "rmdir":
+            files.rmdir(path)
+        elif do == "mkdir":
+            files.mkdir(path)
+        elif do == "rename":
+            files.rename(path, str(body["to"]))
+        else:
+            raise ValueError("Unknown action.")
+        return {}
+
+
 # ---- browser terminal: ssh from this server into a computer ----
 
 terminals = {}
@@ -240,13 +280,22 @@ class Terminal:
         self.changed = threading.Condition()
         self.fd, child = os.openpty()
         self.resize(cols, rows)
-        args = ["setsid", "-c", "ssh", "-F", "/dev/null", "-i", str(key), "-o", "IdentitiesOnly=yes",
+        self.socket = STATE / ("cm_" + secrets.token_hex(4))
+        self.target = ["-p", str(int(v["port"])), "-l", user, "localhost"]
+        args = ["setsid", "-c", "ssh", "-o", "ControlMaster=yes", "-o", 'ControlPath="%s"' % self.socket, "-F", "/dev/null", "-i", str(key), "-o", "IdentitiesOnly=yes",
                 "-o", 'UserKnownHostsFile="%s"' % (STATE / ("known_" + i)), "-o", "StrictHostKeyChecking=accept-new",
-                "-o", "PreferredAuthentications=publickey", "-p", str(int(v["port"])), "-l", user, "localhost"]
+                "-o", "PreferredAuthentications=publickey"] + self.target
         self.proc = subprocess.Popen(args, stdin=child, stdout=child, stderr=child,
                                      env={"TERM": "xterm-256color", "PATH": os.environ.get("PATH", os.defpath)})
         os.close(child)
         threading.Thread(target=self.pump, daemon=True).start()
+
+    def files(self):
+        """File access reuses this terminal's connection, so it works only after your passphrase."""
+        if self.closed or not self.socket.exists():
+            raise ValueError("Open a shell and enter your passphrase first.")
+        return SFTP(["ssh", "-F", "/dev/null", "-o", 'ControlPath="%s"' % self.socket, "-o", "ControlMaster=no",
+                     "-o", "BatchMode=yes", "-s"] + self.target + ["sftp"])
 
     def pump(self):
         while True:
@@ -282,6 +331,7 @@ class Terminal:
             self.changed.notify_all()
         with contextlib.suppress(ProcessLookupError):
             os.killpg(self.proc.pid, signal.SIGKILL)
+        self.socket.unlink(missing_ok=True)
 
 
 def reap():
@@ -356,7 +406,8 @@ class Handler(BaseHTTPRequestHandler):
             name, kind = STATIC[url.path]
             return self.reply(200, (HERE / name).read_bytes(), kind, [("Content-Security-Policy", CSP)])
         if url.path == "/api/all":
-            return self.reply(200, {"computers": computers(), "install": install_commands()})
+            return self.reply(200, {"computers": computers(), "install": install_commands(),
+                                    "commands": saved_commands()})
         if url.path == "/api/term/read" and self.headers.get("X-Help") == "1":
             t = terminals.get(parse_qs(url.query).get("sid", [""])[0])
             if not t:
@@ -370,7 +421,16 @@ class Handler(BaseHTTPRequestHandler):
         if not self.admin() or self.headers.get("X-Help") != "1":
             return self.reply(403, {"error": "forbidden"})
         try:
+            if urlsplit(path).path == "/api/files/upload":
+                return self.upload(parse_qs(urlsplit(path).query))
             body = self.body()
+            if path == "/api/commands":
+                change_commands(body)
+                return self.reply(200, {})
+            if path == "/api/files":
+                return self.reply(200, file_action(body))
+            if path == "/api/files/download":
+                return self.download(body)
             if path == "/api/device":
                 change(body)
                 return self.reply(200, {})
@@ -392,6 +452,28 @@ class Handler(BaseHTTPRequestHandler):
             message = str(e) if isinstance(e, ValueError) else "That did not work. Reload the page."
             self.reply(400, {"error": message})
 
+    def upload(self, query):
+        length = int(self.headers.get("Content-Length", -1))
+        if not 0 <= length <= 200 * 1024 * 1024:
+            raise ValueError("Files up to 200 MB can be uploaded.")
+        with terminals[query["sid"][0]].files() as files:
+            files.write(query["path"][0], self.rfile, length)
+        self.reply(200, {})
+
+    def download(self, body):
+        with terminals[body["sid"]].files() as files:
+            chunks = files.read(str(body["path"]))
+            first = next(chunks, b"")  # errors such as "permission denied" show up here
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", "attachment")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            with contextlib.suppress(ConnectionError, ValueError):
+                self.wfile.write(first)
+                for chunk in chunks:
+                    self.wfile.write(chunk)
+
     def body(self):
         length = int(self.headers.get("Content-Length", 0))
         if not 0 < length <= 65536:
@@ -409,7 +491,7 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, AttributeError, TypeError):
                 return self.reply(400, {"error": "could not add this computer"})
             return self.reply(200, {"token": token, "admin_keys": setting("admin_keys")})
-        if self.path.startswith(("/api/device", "/api/term/")):
+        if self.path.startswith(("/api/device", "/api/term/", "/api/files", "/api/commands")):
             return self.console_post(self.path)
         i, v = self.device()
         if not i or self.path != "/api/report":

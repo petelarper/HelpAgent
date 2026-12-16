@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
 const onOff = v => v === undefined ? undefined : v ? "On" : "Off";
 const ago = t => { const m = Math.round((Date.now() / 1000 - t) / 60); return m < 2 ? "just now" : m < 120 ? m + " minutes ago" : m < 2880 ? Math.round(m / 60) + " hours ago" : Math.round(m / 1440) + " days ago"; };
-let computers = [], shown = null, terminal = null;
+let computers = [], commands = [], shown = null, terminal = null, folder = null;
 
 async function api(path, body) {
   const r = await fetch(path, { method: body ? "POST" : "GET", headers: { "X-Help": "1" }, body: body && JSON.stringify(body) });
@@ -33,6 +33,92 @@ function details(c) {
   return dl;
 }
 
+const button = (textContent, onclick, className = "") => el("button", { textContent, onclick, className });
+
+function showCommands() {
+  if (!$("saved")) return;
+  $("saved").replaceChildren(...commands.map(c => el("div", { className: "saved" },
+    el("div", {}, el("strong", { textContent: c.name }), el("pre", { textContent: c.command })),
+    button("Run", () => runCommand(c)),
+    button("Delete", () => confirm("Delete the saved command " + c.name + "?") && saveCommand({ do: "delete", id: c.id }), "bad"))));
+}
+
+async function saveCommand(body) {
+  try { await api("/api/commands", body); $("cmdnote").textContent = ""; await load(); return true; }
+  catch (e) { $("cmdnote").textContent = e.message; return false; }
+}
+
+// Saved commands are typed into your open shell, so you see them and their output.
+function runCommand(c) {
+  if (!terminal || !terminal.sid) { $("cmdnote").textContent = "Open a shell first."; return; }
+  if (!confirm("Run this in the open shell?\n\n" + c.command)) return;
+  $("cmdnote").textContent = "";
+  terminal.send(c.command.replace(/\r?\n/g, "\r") + "\r");
+  terminal.term.focus();
+}
+
+// ---- files ----
+
+const join = (dir, name) => dir.replace(/\/$/, "") + "/" + name;
+const size = n => n === undefined ? "" : n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : (n / 1048576).toFixed(1) + " MB";
+
+async function fileRequest(url, options) {
+  const r = await fetch(url, { method: "POST", ...options, headers: { "X-Help": "1" } });
+  if (!r.ok) throw new Error((await r.json()).error || "Request failed");
+  return r;
+}
+
+async function files(body) {
+  if (!terminal || !terminal.sid) throw new Error("Open a shell and enter your passphrase first.");
+  return (await fileRequest("/api/files", { body: JSON.stringify({ sid: terminal.sid, ...body }) })).json();
+}
+
+async function attempt(work) {
+  const note = $("filenote");
+  note.textContent = "Working…";
+  try { await work(); note.textContent = ""; }
+  catch (e) { note.textContent = e.message; }
+}
+
+const browse = path => attempt(async () => { folder = await files({ do: "list", path }); showFiles(); });
+const change = body => attempt(async () => { await files(body); folder = await files({ do: "list", path: folder.path }); showFiles(); });
+
+function download(path, name) {
+  attempt(async () => {
+    const r = await fileRequest("/api/files/download", { body: JSON.stringify({ sid: terminal && terminal.sid, path }) });
+    const url = URL.createObjectURL(await r.blob());
+    el("a", { href: url, download: name }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  });
+}
+
+function upload(input) {
+  const file = input.files[0];
+  input.value = "";
+  if (!file || !folder || !terminal) return;
+  if (folder.files.some(f => f.name === file.name) && !confirm("Replace " + file.name + "?")) return;
+  attempt(async () => {
+    const q = new URLSearchParams({ sid: terminal.sid, path: join(folder.path, file.name) });
+    await fileRequest("/api/files/upload?" + q, { body: file });
+    folder = await files({ do: "list", path: folder.path });
+    showFiles();
+  });
+}
+
+function showFiles() {
+  $("path").value = folder.path;
+  $("files").replaceChildren(...folder.files.map(f => {
+    const path = join(folder.path, f.name);
+    const name = f.dir
+      ? el("a", { href: "", textContent: f.name + "/", onclick: e => { e.preventDefault(); browse(path); } })
+      : el("span", { textContent: f.name });
+    return el("div", { className: "file" }, name, el("span", { className: "dim", textContent: f.dir ? "" : size(f.size) }),
+      f.dir ? "" : button("Download", () => download(path, f.name)),
+      button("Rename", () => { const to = prompt("New name", f.name); if (to && to !== f.name) change({ do: "rename", path, to: join(folder.path, to) }); }),
+      button("Delete", () => confirm("Delete " + path + "? This cannot be undone.") && change({ do: f.dir ? "rmdir" : "delete", path }), "bad"));
+  }));
+}
+
 function status(c) {
   const box = $("status");
   box.replaceChildren(el("h2", { textContent: c.name }), ...health(c), details(c));
@@ -59,7 +145,13 @@ function open(c) {
   const save = () => send({ id: c.id, do: "save", name: name.value, notes: notes.value, shell: shell.checked,
     gear: [...gear.children].map(r => { const [n, h] = r.querySelectorAll("input"); return { name: n.value, host: h.value }; }).filter(g => g.name || g.host) }, "Saved.");
   const message = el("input", { type: "text", placeholder: "A message to show on their screen", maxLength: 500 });
-  const button = (textContent, onclick, className = "") => el("button", { textContent, onclick, className });
+  const cmdName = el("input", { type: "text", placeholder: "Name, such as Disk usage", maxLength: 60 });
+  const cmdText = el("textarea", { rows: 2, placeholder: "Command, such as df -h", maxLength: 4000, spellcheck: false });
+  const path = el("input", { type: "text", id: "path", placeholder: "Folder" });
+  path.onkeydown = e => e.key === "Enter" && browse(path.value);
+  const chooser = el("input", { type: "file", hidden: true });
+  chooser.onchange = () => upload(chooser);
+  folder = null;
 
   $("device").replaceChildren(
     el("p", {}, el("a", { href: "#", textContent: "← All computers" })),
@@ -75,6 +167,18 @@ function open(c) {
       el("div", { className: "row" }, button("Open shell", () => startTerminal(c.id)), button("Close", stopTerminal)),
       el("p", { id: "termnote", className: "dim", textContent: "You will be asked for your key passphrase." }),
       el("div", { id: "term", hidden: true })),
+    el("section", {}, el("h3", { textContent: "Saved commands" }), el("div", { id: "saved" }),
+      el("label", {}, "New command", cmdName), cmdText,
+      el("div", { className: "row" }, button("Save command", async () => { if (await saveCommand({ name: cmdName.value, command: cmdText.value })) cmdName.value = cmdText.value = ""; })),
+      el("p", { id: "cmdnote", className: "bad" })),
+    el("section", {}, el("h3", { textContent: "Files" }),
+      el("div", { className: "row" }, path, button("Go", () => browse(path.value)),
+        button("Up", () => folder && browse(folder.path.replace(/\/[^\/]*\/?$/, "") || "/"))),
+      el("div", { className: "row" }, button("Show home folder", () => browse(".")),
+        button("Upload file", () => folder ? chooser.click() : browse(".")),
+        button("New folder", () => { const n = folder && prompt("Folder name"); if (n) change({ do: "mkdir", path: join(folder.path, n) }); }), chooser),
+      el("p", { id: "filenote", className: "dim", textContent: "Open a shell and enter your passphrase first." }),
+      el("div", { id: "files" })),
     el("section", {}, el("h3", { textContent: "Settings" }),
       el("label", {}, "Name", name), el("label", {}, "Notes", notes),
       el("label", {}, shell, " Allow shell access"),
@@ -82,6 +186,7 @@ function open(c) {
       el("div", { className: "row" }, button("Add device", () => addGear()), button("Save", save))),
     el("section", {}, el("h3", { textContent: "Activity" }), el("div", { id: "log" })));
   status(c);
+  showCommands();
 }
 
 async function startTerminal(id) {
@@ -95,13 +200,14 @@ async function startTerminal(id) {
   if (terminal !== me) return api("/api/term/close", { sid: me.sid });
   // send keystrokes one request at a time, so they arrive in order
   let queue = "", busy = false;
-  term.onData(async d => {
+  me.send = async d => {
     queue += d;
     if (busy) return;
     busy = true;
     while (queue && terminal === me) { const data = queue.slice(0, 8000); queue = queue.slice(8000); await api("/api/term/write", { sid: me.sid, data }).catch(() => queue = ""); }
     busy = false;
-  });
+  };
+  term.onData(me.send);
   term.onResize(({ cols, rows }) => api("/api/term/resize", { sid: me.sid, cols, rows }).catch(() => {}));
   me.resize = () => fit.fit(); addEventListener("resize", me.resize);
   while (terminal === me) {
@@ -137,6 +243,7 @@ async function load() {
   try {
     const d = await api("/api/all");
     computers = d.computers;
+    if (JSON.stringify(commands) !== JSON.stringify(d.commands)) { commands = d.commands; showCommands(); }
     const on = computers.filter(c => c.online).length, bad = computers.filter(c => c.online && list(c.report.problems).length).length;
     $("summary").textContent = computers.length ? `${on} of ${computers.length} online, ${bad} with problems` : "No computers added yet.";
     $("mac").textContent = d.install.mac; $("win").textContent = d.install.windows;

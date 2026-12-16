@@ -35,7 +35,7 @@ usermod -p '*' hatunnel   # no password, but keys are allowed
 
 install -d -m 755 /opt/helpagent /etc/helpagent
 install -d -m 700 -o helpagent -g helpagent /var/lib/helpagent
-install -m 644 "$src/hub.py" "$src/index.html" "$src/app.js" /opt/helpagent/
+install -m 644 "$src/hub.py" "$src/index.html" "$src/app.js" "$src/sftp.py" /opt/helpagent/
 
 # the terminal library, served from here and checked against known contents
 fetch() {
@@ -154,6 +154,7 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/$host/privkey.pem;
     client_max_body_size 64k;
     location / { proxy_pass http://127.0.0.1:8767; }
+    location = /api/files/upload { client_max_body_size 200m; proxy_request_buffering off; proxy_pass http://127.0.0.1:8767; }
 }
 NGINX
   nginx -t || { rm $site; exit 1; }
