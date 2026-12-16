@@ -7,6 +7,9 @@ fail() { printf '\n%s\n' "$1" >&2; exit 1; }
 main() {
   set -e
   [ "$(uname)" = "Darwin" ] || fail "This installer is for Macs. See the README for Windows."
+  server="$1" token="$2"
+  case "$server" in https://*) ;; *) fail "Use the install command printed by your Help Agent server." ;; esac
+  [[ "$server$token" =~ ^[A-Za-z0-9:/._-]+$ && -n "$token" ]] || fail "That server address or token is not valid."
   repo="https://github.com/petelarper/HelpAgent"
   work="$(mktemp -d)"
   trap 'hdiutil detach "$work/mnt" -quiet -force >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
@@ -48,11 +51,12 @@ main() {
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
 </dict></plist>
 PLIST
+  data="$HOME/Library/Application Support/HelpAgent"
+  mkdir -p "$data"
+  (umask 077; printf '{"server": "%s", "token": "%s"}\n' "$server" "$token" > "$data/config.json")
   sleep 1
   launchctl bootstrap "$job" "$plist"
-  sleep 3
-  open "$dest/HelpAgent.app"
-  echo "Installed. Help Agent is running in the background: http://127.0.0.1:8766"
+  echo "Installed. Help Agent is running in the background."
 }
 
 main "$@"

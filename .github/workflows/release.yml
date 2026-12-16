@@ -37,7 +37,7 @@ jobs:
           python-version: "3.12"
       - run: python -m unittest discover -s tests
       - run: pip install pyinstaller certifi
-      - run: pyinstaller --noconfirm --onefile --noconsole --name HelpAgent --specpath build --add-data "$PWD/web;web" --add-data "$PWD/version.txt;." --hidden-import certifi --collect-data certifi --paths "$PWD" launcher.py
+      - run: pyinstaller --noconfirm --onefile --noconsole --name HelpAgent --specpath build --add-data "$PWD/version.txt;." --hidden-import certifi --collect-data certifi --paths "$PWD" launcher.py
       - name: Check the app starts
         run: |
           $p = Start-Process dist/HelpAgent.exe --selftest -PassThru

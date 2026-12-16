@@ -6,8 +6,9 @@ cd "$(dirname "$0")"
 ./.buildvenv/bin/pip install -q --upgrade pip
 ./.buildvenv/bin/pip install -q pyinstaller certifi
 ./.buildvenv/bin/pyinstaller --noconfirm --windowed --name HelpAgent --specpath build \
-  --add-data "$PWD/web:web" --add-data "$PWD/version.txt:." --hidden-import certifi --collect-data certifi \
+  --add-data "$PWD/version.txt:." --hidden-import certifi --collect-data certifi \
   --osx-bundle-identifier local.helpagent --paths "$PWD" --log-level WARN launcher.py
+plutil -insert LSUIElement -bool true dist/HelpAgent.app/Contents/Info.plist
 codesign --force --deep --sign - dist/HelpAgent.app
 OK="$HOME/Library/Application Support/HelpAgent/selftest.ok"
 rm -f "$OK"

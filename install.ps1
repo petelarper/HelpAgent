@@ -2,6 +2,12 @@
 & {
   $ErrorActionPreference = 'Stop'
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+  $server = $env:HELPAGENT_SERVER
+  $token = $env:HELPAGENT_TOKEN
+  if ($server -notlike 'https://*' -or -not $token) { throw 'Use the install command printed by your Help Agent server.' }
+  $data = Join-Path $env:LOCALAPPDATA 'HelpAgent'
+  New-Item -ItemType Directory -Force $data | Out-Null
+  @{ server = $server; token = $token } | ConvertTo-Json | Set-Content -Encoding ascii (Join-Path $data 'config.json')
   $dir = Join-Path $env:LOCALAPPDATA 'Programs\HelpAgent'
   $exe = Join-Path $dir 'HelpAgent.exe'
   New-Item -ItemType Directory -Force $dir | Out-Null
@@ -19,7 +25,5 @@
   $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero)
   Register-ScheduledTask -TaskName HelpAgent -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
   Start-ScheduledTask -TaskName HelpAgent
-  Start-Sleep -Seconds 5
-  Start-Process $exe
-  Write-Host 'Installed. Help Agent is running in the background: http://127.0.0.1:8766'
+  Write-Host 'Installed. Help Agent is running in the background.'
 }

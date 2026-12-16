@@ -1,62 +1,49 @@
 # Help Agent
 
-Live health summaries of a relative's Mac and Windows PC: online status, storage, battery, updates, security and problems in plain English.
+A silent background app for a relative's Mac and Windows PC that reports their health to your own server. You see them all in a password-protected admin console and can open a shell. The computers cannot see each other.
 
-## Install (one line)
-**Mac**, in Terminal:
+## 1. Set up the server (Ubuntu VM, once)
 ```bash
-curl -fsSL https://raw.githubusercontent.com/petelarper/HelpAgent/main/install.sh | bash
+git clone https://github.com/petelarper/HelpAgent && cd HelpAgent
+sudo bash server/setup.sh            # or: sudo bash server/setup.sh help.example.com
 ```
-**Windows**, in PowerShell:
-```powershell
-irm https://raw.githubusercontent.com/petelarper/HelpAgent/main/install.ps1 | iex
+Without a domain it uses `<your-ip>.sslip.io` with a free HTTPS certificate. In the Oracle console, also allow TCP 80 and 443 in the VCN security list. Save the admin password it prints.
+
+To update the server later: `git pull && sudo bash server/setup.sh`.
+
+## 2. Add each computer
+```bash
+sudo helpagent-server add "Grandma Mac"
 ```
-Either one installs the app, starts it in the background and opens the status page. It starts again at login, comes back if it stops, and checks for a new version every time it opens and every 6 hours. If the firewall asks, allow it.
+It prints a one-line install command (one for Mac, one for Windows) containing that computer's secret token. Run it on that computer. The app has no window; it starts at login, restarts if it stops, and checks for updates when opened and every 6 hours. It runs only while someone is logged in and the computer is awake.
 
-It runs while someone is logged in, and not while the computer is asleep.
-
-You can also download `HelpAgent.dmg` or `HelpAgent.exe` from [the latest release](https://github.com/petelarper/HelpAgent/releases/latest). These are unsigned, so macOS or Windows will warn you the first time.
-
-## Uninstall
-- **Mac:** `launchctl bootout gui/$(id -u)/local.helpagent; rm ~/Library/LaunchAgents/local.helpagent.plist`, then delete `HelpAgent.app`.
-- **Windows:** `Unregister-ScheduledTask HelpAgent -Confirm:$false; Stop-Process -Name HelpAgent; Remove-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run HelpAgent`, then delete `%LOCALAPPDATA%\Programs\HelpAgent`.
-
-## See her computers from yours
-1. Install [Tailscale](https://tailscale.com) on your computer and hers, in the same tailnet.
-2. On each of hers, open `config.json` and copy the `key`.
-3. Run Help Agent on your computer and add them to your `config.json`, then open http://127.0.0.1:8766.
-
-`config.json` is in `~/Library/Application Support/HelpAgent/` (Mac) or `%LOCALAPPDATA%\HelpAgent\` (Windows).
-
-```json
-{
-  "name": "My Mac",
-  "key": "(leave as it is)",
-  "gear": [],
-  "devices": [
-    {"name": "Grandma's Mac", "url": "http://100.x.y.z:8766", "key": "her Mac's key", "ssh": "username@100.x.y.z"}
-  ]
-}
+Router, printer and other gear, pinged by one of her computers:
+```bash
+sudo helpagent-server gear "Grandma Mac" Router 192.168.1.1
 ```
 
-## Router, printer, TV, iPhone
-Add them to `gear` in **her** computer's `config.json`; each is pinged: `{"name": "Router", "host": "192.168.1.1"}`.
-A sleeping iPhone often does not answer. Its battery and storage are not read.
+Other commands: `sudo helpagent-server remove NAME`, `sudo helpagent-server password`.
 
-## Shell access
-Uses the SSH built into each system, over Tailscale. Turn it on with her knowledge.
+## 3. Shell access
+Each computer keeps an outgoing SSH connection to the VM. Turn on its SSH server, with her knowledge:
 
-- **Mac:** System Settings → General → Sharing → Remote Login, limited to your chosen user.
+- **Mac:** System Settings → General → Sharing → Remote Login.
 - **Windows** (PowerShell as administrator):
   ```powershell
   Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
   Set-Service sshd -StartupType Automatic; Start-Service sshd
   ```
 
-Do not forward port 22 on her router; Tailscale is enough.
+Then copy the command from the console, replacing `YOUR_VM_LOGIN` (usually `ubuntu`). You still sign in with a login on her computer.
+
+## Security
+- A computer's token can only send its own report and fetch its own tunnel key.
+- That key can only open its own port on the VM, bound to the VM itself: no shell, no reaching other computers.
+- Treat the VM and this repo as keys to her computers. Anyone who can push here can run code on them, so use two-factor authentication.
+
+## Uninstall
+- **Mac:** `launchctl bootout gui/$(id -u)/local.helpagent; rm ~/Library/LaunchAgents/local.helpagent.plist`, then delete `HelpAgent.app`.
+- **Windows:** `Unregister-ScheduledTask HelpAgent -Confirm:$false; Stop-Process -Name HelpAgent; Remove-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run HelpAgent`, then delete `%LOCALAPPDATA%\Programs\HelpAgent`.
 
 ## Releasing an update
-Commit your change, raise the number in `version.txt`, push to `main`. Running copies update themselves, and Actions publishes the DMG and EXE.
-Changes to `launcher.py`, or new Python imports, need a reinstall from the release.
-
-**Whoever can push to this repo can run code on her computers.** Turn on two-factor authentication, and never commit `config.json`.
+Raise `version.txt` and push to `main`. Computers update themselves, and Actions publishes the DMG and EXE. If Actions does not start, use **Run workflow**. Changes to `launcher.py`, or new Python imports, need a reinstall.

@@ -28,9 +28,17 @@ class Tests(unittest.TestCase):
     def test_ping_refuses_options(self):
         self.assertFalse(collect.ping("-f"))
 
+    def test_server_must_be_https(self):
+        app.CONFIG.write_text('{"server": "http://example.com", "token": "t"}')
+        with self.assertRaises(ValueError):
+            app.call("/api/report")
+
+    def test_offline_update_check(self):
+        app.VERSION_URL = "http://127.0.0.1:1/x"
+        self.assertFalse(app.auto_update())
+
     def test_update(self):
         self.assertEqual(app.install_update(bundle("99.0")), "99.0")
-        self.assertTrue((app.DATA / "update" / "web" / "index.html").is_file())
         for bad in (bundle("0.1"), bundle("99.1", "def ("), b"not a zip"):
             with self.assertRaises((ValueError, SyntaxError)):
                 app.install_update(bad)
