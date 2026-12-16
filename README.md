@@ -35,7 +35,7 @@ Select a computer to rename it, keep notes, list its router and printer, turn sh
 
 **Saved commands** are typed into your open shell. **Files** lets you browse, download, upload (up to 200 MB), rename and delete; it uses the open shell's connection, so open a shell first. On a Mac, to reach Desktop, Documents and Downloads, turn on System Settings → General → Sharing → Remote Login → ⓘ → "Allow full disk access for remote users".
 
-**Screen** shows a snapshot of the screen every couple of seconds, not live control, over the open shell. Needs her to be signed in.
+**Screen** shows a snapshot of the screen every couple of seconds, not live control, over the open shell. Needs her to be signed in. On a Mac, macOS blocks this until you grant it once, on that Mac: click **Show screen** so macOS lists the blocked process, then in System Settings → Privacy & Security → Screen Recording, add or turn on **sshd-keygen-wrapper** (`/usr/libexec/sshd-keygen-wrapper`), then turn Remote Login off and on, or restart.
 
 **Browser terminal:** `server/setup.sh` asks you to choose a passphrase for a console SSH key. After first creating it, run the install command again on computers you added earlier so they trust the key.
 
