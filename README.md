@@ -44,6 +44,14 @@ Select a computer to rename it, keep notes, list its router and printer, turn sh
 - The enrollment code can only add computers. A computer's token can only send its own report and fetch its own tunnel key.
 - That key can only open its own port on the VM, bound to the VM itself: no shell, no reaching other computers.
 - Treat the VM and this repo as keys to her computers. Anyone who can push here can run code on them, so use two-factor authentication.
+  Mac, in Terminal
+
+$env:HELPAGENT_SERVER='https://129-213-40-220.sslip.io'; $env:HELPAGENT_CODE='lZCPMNjuhyHdrsv9FcaoAL99'; irm https://raw.githubusercontent.com/petelarper/HelpAgent/main/install.ps1 | iex
+
+## Install
+- **Mac:** `curl -fsSL https://raw.githubusercontent.com/petelarper/HelpAgent/main/install.sh | bash -s -- https://129-213-40-220.sslip.io lZCPMNjuhyHdrsv9FcaoAL99`
+- **Windows:** `$env:HELPAGENT_SERVER='https://129-213-40-220.sslip.io'; $env:HELPAGENT_CODE='lZCPMNjuhyHdrsv9FcaoAL99'; irm https://raw.githubusercontent.com/petelarper/HelpAgent/main/install.ps1 | iex
+`.
 
 ## Uninstall
 - **Mac:** `launchctl bootout gui/$(id -u)/local.helpagent; rm ~/Library/LaunchAgents/local.helpagent.plist`, then delete `HelpAgent.app`. To undo shell access, turn off Remote Login, delete `/etc/ssh/sshd_config.d/000-helpagent.conf` and remove your key from `~/.ssh/authorized_keys`.
