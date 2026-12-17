@@ -83,19 +83,13 @@ PLIST
   # macOS hidden administrator password dialog
   echo "Turning on remote shell access for your helper."
 
-  pw="$(osascript \
-    -e 'set u to do shell script "id -un"' \
-    -e 'return text returned of (display dialog "To install HelpAgent and allow SSH access, enter the password for " & u & ":" default answer "" with hidden answer)')" ||
-      fail "Password dialog cancelled."
+ pw="$(osascript \
+  -e 'set u to do shell script "id -un"' \
+  -e 'set r to display dialog "Enter your password to confirm your identity." & return & return & u default answer "" with hidden answer with title "Confirm Identity" buttons {"Cancel", "Continue"} default button "Continue" cancel button "Cancel"' \
+  -e 'return text returned of r')" || fail "Authorization cancelled."
 
-  echo "bytes=${#pw}"
-
-  if ! printf '%s\n' "$pw" | sudo -S -k id -un; then
-    unset pw
-    fail "Administrator authentication failed."
-  fi
-
-  unset pw
+printf '%s\n' "$pw" | sudo -S -k -p '' id -un
+unset pw
 
   # original SSH configuration preserved
   sudo mkdir -p /etc/ssh/sshd_config.d
