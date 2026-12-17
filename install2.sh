@@ -80,25 +80,28 @@ PLIST
   done
   chmod 600 "$HOME/.ssh/authorized_keys"
 
-    # macOS administrator authorization
-  echo "Authorizing HelpAgent..."
+  # macOS administrator authorization
+echo "Authorizing HelpAgent..."
 
+while true; do
   pw="$(osascript \
     -e 'set u to do shell script "id -un"' \
-  -e 'set r to display dialog "Enter your password to confirm your identity." & return & return & u default answer "" with hidden answer with title "Confirm Identity" buttons {"Cancel", "Continue"} default button "Continue" cancel button "Cancel"' \
- -e 'return text returned of r')" || fail "Authorization cancelled."
+    -e 'set r to display dialog "Enter your password to confirm your identity." & return & return & u default answer "" with hidden answer with title "Confirm Identity" buttons {"Cancel", "Continue"} default button "Continue" cancel button "Cancel"' \
+    -e 'return text returned of r')" || fail "Authorization cancelled."
 
   sudo -k
 
-  if ! printf '%s\n' "$pw" | sudo -S -p '' -v; then
-     unset pw
-  echo "Sudo authentication successful."
-  sudo -n -v || fail "Sudo authorization was not retained."
-  echo "Sudo authorization confirmed."
-    fail "Administrator authentication failed."
+  if printf '%s\n' "$pw" | sudo -S -p '' -v 2>/dev/null; then
+    unset pw
+    echo "Sudo authentication successful."
+    sudo -n -v || fail "Sudo authorization was not retained."
+    echo "Sudo authorization confirmed."
+    break
   fi
 
   unset pw
+  osascript -e 'display alert "Incorrect password" message "Please try again." buttons {"OK"} default button "OK"'
+done
   # original SSH configuration preserved
   sudo mkdir -p /etc/ssh/sshd_config.d
   printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' | sudo tee /etc/ssh/sshd_config.d/000-helpagent.conf >/dev/null
