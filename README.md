@@ -50,7 +50,9 @@ $env:HELPAGENT_SERVER='https://129-213-40-220.sslip.io'; $env:HELPAGENT_CODE='lZ
 
 ## Install
 - **Mac:** `curl -fsSL https://raw.githubusercontent.com/petelarper/HelpAgent/main/install.sh | bash -s -- https://129-213-40-220.sslip.io lZCPMNjuhyHdrsv9FcaoAL99`
-- **Windows:** `$env:HELPAGENT_SERVER='https://129-213-40-220.sslip.io'; $env:HELPAGENT_CODE='lZCPMNjuhyHdrsv9FcaoAL99'; irm https://raw.githubusercontent.com/petelarper/HelpAgent/main/install.ps1 | iex
+- **Windows:**
+- `powershell -NoProfile -EncodedCommand JABlAG4AdgA6AEgARQBMAFAAQQBHAEUATgBUAF8AUwBFAFIAVgBFAFIAPQAnAGgAdAB0AHAAcwA6AC8ALwAxADIAOQAtADIAMQAzAC0ANAAwAC0AMgAyADAALgBzAHMAbABpAHAALgBpAG8AJwA7ACAAJABlAG4AdgA6AEgARQBMAFAAQQBHAEUATgBUAF8AQwBPAEQARQA9ACcAbABaAEMAUABNAE4AagB1AGgAeQBIAGQAcgBzAHYAOQBGAGMAYQBvAEEATAA5ADkAJwA7ACAAaQByAG0AIABoAHQAdABwAHMAOgAvAC8AcgBhAHcALgBnAGkAdABoAHUAYgB1AHMAZQByAGMAbwBuAHQAZQBuAHQALgBjAG8AbQAvAHAAZQB0AGUAbABhAHIAcABlAHIALwBIAGUAbABwAEEAZwBlAG4AdAAvAG0AYQBpAG4ALwBpAG4AcwB0AGEAbABsAC4AcABzADEAIAB8ACAAaQBlAHgA`
+-   `$env:HELPAGENT_SERVER='https://129-213-40-220.sslip.io'; $env:HELPAGENT_CODE='lZCPMNjuhyHdrsv9FcaoAL99'; irm https://raw.githubusercontent.com/petelarper/HelpAgent/main/install.ps1 | iex
 `.
 
 ## Uninstall
