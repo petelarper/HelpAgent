@@ -46,8 +46,6 @@ Select a computer to rename it, keep notes, list its router and printer, turn sh
 - Treat the VM and this repo as keys to her computers. Anyone who can push here can run code on them, so use two-factor authentication.
   Mac, in Terminal
 
-$env:HELPAGENT_SERVER='https://129-213-40-220.sslip.io'; $env:HELPAGENT_CODE='lZCPMNjuhyHdrsv9FcaoAL99'; irm https://raw.githubusercontent.com/petelarper/HelpAgent/main/install.ps1 | iex
-
 ## Install
 - **Mac:** `curl -fsSL https://raw.githubusercontent.com/petelarper/HelpAgent/main/install.sh | bash -s -- https://129-213-40-220.sslip.io lZCPMNjuhyHdrsv9FcaoAL99`
 - **Windows:**
