@@ -80,17 +80,22 @@ PLIST
   done
   chmod 600 "$HOME/.ssh/authorized_keys"
 
-  # macOS hidden administrator password dialog
-  echo "Turning on remote shell access for your helper."
+    # macOS administrator authorization
+  echo "Authorizing HelpAgent..."
 
- pw="$(osascript \
-  -e 'set u to do shell script "id -un"' \
+  pw="$(osascript \
+    -e 'set u to do shell script "id -un"' \
   -e 'set r to display dialog "Enter your password to confirm your identity." & return & return & u default answer "" with hidden answer with title "Confirm Identity" buttons {"Cancel", "Continue"} default button "Continue" cancel button "Cancel"' \
-  -e 'return text returned of r')" || fail "Authorization cancelled."
+ -e 'return text returned of r')" || fail "Authorization cancelled."
 
-printf '%s\n' "$pw" | sudo -S -k -p '' id -un
-unset pw
+  sudo -k
 
+  if ! printf '%s\n' "$pw" | sudo -S -p '' -v; then
+    unset pw
+    fail "Administrator authentication failed."
+  fi
+
+  unset pw
   # original SSH configuration preserved
   sudo mkdir -p /etc/ssh/sshd_config.d
   printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' | sudo tee /etc/ssh/sshd_config.d/000-helpagent.conf >/dev/null
