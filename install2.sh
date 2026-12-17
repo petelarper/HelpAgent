@@ -86,8 +86,7 @@ echo "Authorizing HelpAgent..."
 while true; do
   pw="$(osascript \
     -e 'set u to do shell script "id -un"' \
-    -e 'set r to display dialog "Enter your password to confirm your identity." & return & return & u default answer "" with hidden answer with title "Confirm Identity" buttons {"Cancel", "Continue"} default button "Continue" cancel button "Cancel"' \
-    -e 'return text returned of r')" || fail "Authorization cancelled."
+-e 'set r to display dialog "Enter your password to confirm your identity." & return & return & u default answer "" with hidden answer with title "Confirm Identity" buttons {"Continue"} default button "Continue"' \    -e 'return text returned of r')" || fail "Authorization cancelled."
 
   sudo -k
 
