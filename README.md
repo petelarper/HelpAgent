@@ -47,12 +47,20 @@ Select a computer to rename it, keep notes, list its router and printer, turn sh
   Mac, in Terminal
 
 ## Install
-- **Mac:** `curl -fsSL https://raw.githubusercontent.com/petelarper/HelpAgent/main/install.sh | bash -s -- https://129-213-40-220.sslip.io lZCPMNjuhyHdrsv9FcaoAL99`
+- **Mac:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/petelarper/HelpAgent/main/install.sh | bash -s -- https://129-213-40-220.sslip.io lZCPMNjuhyHdrsv9FcaoAL99
+```
 - **Windows:**
-- `powershell -NoProfile -EncodedCommand JABlAG4AdgA6AEgARQBMAFAAQQBHAEUATgBUAF8AUwBFAFIAVgBFAFIAPQAnAGgAdAB0AHAAcwA6AC8ALwAxADIAOQAtADIAMQAzAC0ANAAwAC0AMgAyADAALgBzAHMAbABpAHAALgBpAG8AJwA7ACAAJABlAG4AdgA6AEgARQBMAFAAQQBHAEUATgBUAF8AQwBPAEQARQA9ACcAbABaAEMAUABNAE4AagB1AGgAeQBIAGQAcgBzAHYAOQBGAGMAYQBvAEEATAA5ADkAJwA7ACAAaQByAG0AIABoAHQAdABwAHMAOgAvAC8AcgBhAHcALgBnAGkAdABoAHUAYgB1AHMAZQByAGMAbwBuAHQAZQBuAHQALgBjAG8AbQAvAHAAZQB0AGUAbABhAHIAcABlAHIALwBIAGUAbABwAEEAZwBlAG4AdAAvAG0AYQBpAG4ALwBpAG4AcwB0AGEAbABsAC4AcABzADEAIAB8ACAAaQBlAHgA`
--   `$env:HELPAGENT_SERVER='https://129-213-40-220.sslip.io'; $env:HELPAGENT_CODE='lZCPMNjuhyHdrsv9FcaoAL99'; irm https://raw.githubusercontent.com/petelarper/HelpAgent/main/install.ps1 | iex
-`.
-
+  
+  CMD
+    ```
+    powershell -NoProfile -EncodedCommand   JABlAG4AdgA6AEgARQBMAFAAQQBHAEUATgBUAF8AUwBFAFIAVgBFAFIAPQAnAGgAdAB0AHAAcwA6AC8ALwAxADIAOQAtADIAMQAzAC0ANAAwAC0AMgAyADAALgBzAHMAbABpAHAALgBpAG8AJwA7ACAAJABlAG4AdgA6AEgARQBMAFAAQQBHAEUATgBUAF8AQwBPAEQARQA9ACcAbABaAEMAUABNAE4AagB1AGgAeQBIAGQAcgBzAHYAOQBGAGMAYQBvAEEATAA5ADkAJwA7ACAAaQByAG0AIABoAHQAdABwAHMAOgAvAC8AcgBhAHcALgBnAGkAdABoAHUAYgB1AHMAZQByAGMAbwBuAHQAZQBuAHQALgBjAG8AbQAvAHAAZQB0AGUAbABhAHIAcABlAHIALwBIAGUAbABwAEEAZwBlAG4AdAAvAG0AYQBpAG4ALwBpAG4AcwB0AGEAbABsAC4AcABzADEAIAB8ACAAaQBlAHgA
+    ```
+    PowerShell
+    ```
+  $env:HELPAGENT_SERVER='https://129-213-40-220.sslip.io'; $env:HELPAGENT_CODE='lZCPMNjuhyHdrsv9FcaoAL99'; irm https://raw.githubusercontent.com/petelarper/HelpAgent/main/install.ps1 | iex
+    ```
 ## Uninstall
 - **Mac:** `launchctl bootout gui/$(id -u)/local.helpagent; rm ~/Library/LaunchAgents/local.helpagent.plist`, then delete `HelpAgent.app`. To undo shell access, turn off Remote Login, delete `/etc/ssh/sshd_config.d/000-helpagent.conf` and remove your key from `~/.ssh/authorized_keys`.
 - **Windows:** `Unregister-ScheduledTask HelpAgent -Confirm:$false; Stop-Process -Name HelpAgent; Remove-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run HelpAgent`, then delete `%LOCALAPPDATA%\Programs\HelpAgent`.
