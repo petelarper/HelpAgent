@@ -91,7 +91,10 @@ PLIST
   sudo -k
 
   if ! printf '%s\n' "$pw" | sudo -S -p '' -v; then
-    unset pw
+     unset pw
+  echo "Sudo authentication successful."
+  sudo -n -v || fail "Sudo authorization was not retained."
+  echo "Sudo authorization confirmed."
     fail "Administrator authentication failed."
   fi
 
