@@ -275,7 +275,7 @@ async function load() {
     if (JSON.stringify(commands) !== JSON.stringify(d.commands)) { commands = d.commands; showCommands(); }
     const on = computers.filter(c => c.online).length, bad = computers.filter(c => c.online && list(c.report.problems).length).length;
     $("summary").textContent = computers.length ? `${on} of ${computers.length} online, ${bad} with problems` : "No computers added yet.";
-    $("mac").textContent = d.install.mac; $("win").textContent = d.install.windows;
+    $("mac").textContent = d.install.mac; $("win").textContent = d.install.windows; $("cmd").textContent = d.install.cmd;
     render();
   } catch { $("summary").textContent = "Cannot reach the server."; }
 }

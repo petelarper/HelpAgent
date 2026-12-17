@@ -124,13 +124,19 @@ def find(d, name):
 
 def install_commands():
     url, code = setting("url"), setting("enroll")
-    return {"mac": "curl -fsSL %sinstall.sh | bash -s -- %s %s" % (RAW, url, code),
-            "windows": "$env:HELPAGENT_SERVER='%s'; $env:HELPAGENT_CODE='%s'; irm %sinstall.ps1 | iex" % (url, code, RAW)}
+    windows = "$env:HELPAGENT_SERVER='%s'; $env:HELPAGENT_CODE='%s'; irm %sinstall.ps1 | iex" % (url, code, RAW)
+    # cmd.exe does not respect quoting the way PowerShell or a POSIX shell does (a bare | or & in
+    # the line would run as cmd's own pipe or command separator), so this script is passed as one
+    # opaque, already-encoded argument instead of as text cmd has to parse.
+    encoded = base64.b64encode(windows.encode("utf-16-le")).decode()
+    return {"mac": "curl -fsSL %sinstall.sh | bash -s -- %s %s" % (RAW, url, code), "windows": windows,
+            "cmd": "powershell -NoProfile -EncodedCommand %s" % encoded}
 
 
 def commands_():
     c = install_commands()
-    print("Mac (Terminal):\n  %s\n\nWindows (PowerShell as administrator):\n  %s" % (c["mac"], c["windows"]))
+    print("Mac (Terminal):\n  %s\n\nWindows (PowerShell as administrator):\n  %s"
+          "\n\nWindows (Command Prompt as administrator):\n  %s" % (c["mac"], c["windows"], c["cmd"]))
 
 
 def new_code():
