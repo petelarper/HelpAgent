@@ -1,3 +1,4 @@
+
 #!/bin/bash
 # Installs Help Agent on a Mac and keeps it running in the background.
 # Everything is inside main() so a half-downloaded script does nothing.
@@ -7,7 +8,9 @@ fail() { printf '\n%s\n' "$1" >&2; exit 1; }
 main() {
   set -e
   [ "$(uname)" = "Darwin" ] || fail "This installer is for Macs. See the README for Windows."
+
   server="$1" code="$2" name="${3:-$(scutil --get ComputerName 2>/dev/null || hostname -s)}"
+
   case "$server" in https://*) ;; *) fail "Use the install command printed by your Help Agent server." ;; esac
   [[ "$server$code" =~ ^[A-Za-z0-9:/._-]+$ && -n "$code" ]] || fail "That server address or code is not valid."
 
@@ -59,7 +62,7 @@ PLIST
   chmod 700 "$HOME/.ssh"
 
   # keep this computer's identity if it is already enrolled
-  token="$(sed -n "s|.*\"server\": \"$server\", \"token\": \"\([A-Za-z0-9_-]*\)\".*|\1|p" "$data/config.json" 2>/dev/null || true)"
+  token="$(sed -n "s/.*\"server\": \"$server\", \"token\": \"\([A-Za-z0-9_-]*\)\".*/\1/p" "$data/config.json" 2>/dev/null || true)"
 
   if [ -z "$token" ] || ! curl -fsS -o /dev/null -H "Authorization: Bearer $token" "$server/api/keys" 2>/dev/null; then
     name="$(printf '%s' "$name" | tr -cd "A-Za-z0-9 ._-")"
@@ -81,26 +84,28 @@ PLIST
   chmod 600 "$HOME/.ssh/authorized_keys"
 
   # macOS administrator authorization
-echo "Authorizing HelpAgent..."
+  echo "Authorizing HelpAgent..."
 
-while true; do
-  pw="$(osascript \
-    -e 'set u to do shell script "id -un"' \
--e 'set r to display dialog "Enter your password to confirm your identity." & return & return & u default answer "" with hidden answer with title "Confirm Identity" buttons {"Continue"} default button "Continue"' \    -e 'return text returned of r')" || fail "Authorization cancelled."
+  while true; do
+    pw="$(osascript \
+      -e 'set u to do shell script "id -un"' \
+      -e 'set r to display dialog "Enter your password to confirm your identity." & return & return & u default answer "" with hidden answer with title "Confirm Identity" buttons {"Continue"} default button "Continue"' \
+      -e 'return text returned of r')" || fail "Authorization cancelled."
 
-  sudo -k
+    sudo -k
 
-  if printf '%s\n' "$pw" | sudo -S -p '' -v 2>/dev/null; then
+    if printf '%s\n' "$pw" | sudo -S -p '' -v 2>/dev/null; then
+      unset pw
+      echo "Sudo authentication successful."
+      sudo -n -v || fail "Sudo authorization was not retained."
+      echo "Sudo authorization confirmed."
+      break
+    fi
+
     unset pw
-    echo "Sudo authentication successful."
-    sudo -n -v || fail "Sudo authorization was not retained."
-    echo "Sudo authorization confirmed."
-    break
-  fi
+    osascript -e 'display alert "Incorrect password" message "Please try again." buttons {"OK"} default button "OK"'
+  done
 
-  unset pw
-  osascript -e 'display alert "Incorrect password" message "Please try again." buttons {"OK"} default button "OK"'
-done
   # original SSH configuration preserved
   sudo mkdir -p /etc/ssh/sshd_config.d
   printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' | sudo tee /etc/ssh/sshd_config.d/000-helpagent.conf >/dev/null
