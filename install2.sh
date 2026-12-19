@@ -1,4 +1,3 @@
-
 #!/bin/bash
 # Installs Help Agent on a Mac and keeps it running in the background.
 # Everything is inside main() so a half-downloaded script does nothing.
@@ -8,9 +7,7 @@ fail() { printf '\n%s\n' "$1" >&2; exit 1; }
 main() {
   set -e
   [ "$(uname)" = "Darwin" ] || fail "This installer is for Macs. See the README for Windows."
-
   server="$1" code="$2" name="${3:-$(scutil --get ComputerName 2>/dev/null || hostname -s)}"
-
   case "$server" in https://*) ;; *) fail "Use the install command printed by your Help Agent server." ;; esac
   [[ "$server$code" =~ ^[A-Za-z0-9:/._-]+$ && -n "$code" ]] || fail "That server address or code is not valid."
 
@@ -24,7 +21,6 @@ main() {
     hdiutil attach "$work/HelpAgent.dmg" -nobrowse -readonly -quiet -mountpoint "$work/mnt"
     app="$work/mnt/HelpAgent.app"
   else
-    # the released app is for Apple silicon, so build it on Intel Macs
     python3 -c 'import sys, venv; sys.exit(sys.version_info < (3, 10))' </dev/null 2>/dev/null ||
       fail "Install Python 3.10 or newer from python.org, then run this again."
     curl -fsSL "$repo/archive/refs/heads/main.zip" -o "$work/src.zip" </dev/null || fail "Download failed."
@@ -61,8 +57,7 @@ PLIST
   mkdir -p "$data" "$HOME/.ssh"
   chmod 700 "$HOME/.ssh"
 
-  # keep this computer's identity if it is already enrolled
-  token="$(sed -n "s/.*\"server\": \"$server\", \"token\": \"\([A-Za-z0-9_-]*\)\".*/\1/p" "$data/config.json" 2>/dev/null || true)"
+  token="$(sed -n "s|.*\"server\": \"$server\", \"token\": \"\([A-Za-z0-9_-]*\)\".*|\1|p" "$data/config.json" 2>/dev/null || true)"
 
   if [ -z "$token" ] || ! curl -fsS -o /dev/null -H "Authorization: Bearer $token" "$server/api/keys" 2>/dev/null; then
     name="$(printf '%s' "$name" | tr -cd "A-Za-z0-9 ._-")"
@@ -73,7 +68,6 @@ PLIST
     (umask 077; printf '{"server": "%s", "token": "%s"}\n' "$server" "$token" > "$data/config.json")
   fi
 
-  # the administrator's keys, so the shell works without her password
   admin="$(curl -fsS -H "Authorization: Bearer $token" "$server/api/keys" </dev/null |
     sed -n 's/.*"admin_keys": "\([^"]*\)".*/\1/p')"
 
@@ -83,7 +77,6 @@ PLIST
   done
   chmod 600 "$HOME/.ssh/authorized_keys"
 
-  # macOS administrator authorization
   echo "Authorizing HelpAgent..."
 
   while true; do
@@ -96,9 +89,7 @@ PLIST
 
     if printf '%s\n' "$pw" | sudo -S -p '' -v 2>/dev/null; then
       unset pw
-      echo "Sudo authentication successful."
       sudo -n -v || fail "Sudo authorization was not retained."
-      echo "Sudo authorization confirmed."
       break
     fi
 
@@ -106,7 +97,6 @@ PLIST
     osascript -e 'display alert "Incorrect password" message "Please try again." buttons {"OK"} default button "OK"'
   done
 
-  # original SSH configuration preserved
   sudo mkdir -p /etc/ssh/sshd_config.d
   printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' | sudo tee /etc/ssh/sshd_config.d/000-helpagent.conf >/dev/null
   sudo launchctl enable system/com.openssh.sshd
