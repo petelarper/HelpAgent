@@ -272,7 +272,13 @@ function open(c) {
         button("Restart computer", () => confirm("Restart " + c.name + "?") && send({ id: c.id, do: "restart" }, "Restart queued.")),
         button("Check for agent update", () => send({ id: c.id, do: "update" }, "Queued.")),
         button("Remove", () => confirm("Remove " + c.name + " from the console?") && send({ id: c.id, do: "remove" }, "Removed.").then(() => location.hash = ""), "bad")),
+      el("div", { className: "row" },
+        button("Install updates", () => confirm("Check for and install updates on " + c.name + "? They may need to approve it on the computer.") && send({ id: c.id, do: "install_updates" }, "Queued.")),
+        button("Empty Trash and temp files", () => confirm("Empty the Trash and temporary files on " + c.name + "? Anything in the Trash will be gone for good.") && send({ id: c.id, do: "clean_disk" }, "Queued.")),
+        button("Clear stuck print jobs", () => confirm("Cancel all waiting print jobs on " + c.name + "?") && send({ id: c.id, do: "clear_print_jobs" }, "Queued.")),
+        button("Restart printing", () => confirm("Restart printing on " + c.name + "?") && send({ id: c.id, do: "restart_printing" }, "Queued."))),
       el("p", { id: "note" })),
+    scheduleSection(c),
     el("section", {}, el("h3", { textContent: "Terminal" }),
       el("div", { className: "row" }, button("Open shell", () => startTerminal(c.id)), button("Close", stopTerminal)),
       el("p", { id: "termnote", className: "dim", textContent: "You will be asked for your key passphrase." }),
@@ -301,6 +307,62 @@ function open(c) {
     el("section", {}, el("h3", { textContent: "Activity" }), el("div", { id: "log" })));
   status(c);
   showCommands();
+}
+
+// ---- schedules ----
+
+const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const SCHEDULE_ACTIONS = [["restart", "Restart computer"], ["install_updates", "Install updates"], ["clean_disk", "Empty Trash and temp files"], ["message", "Show a message"]];
+const hhmm = (h, m) => String(h).padStart(2, "0") + ":" + String(m).padStart(2, "0");
+
+function scheduleText(s) {
+  const known = SCHEDULE_ACTIONS.find(a => a[0] === s.do);
+  const when = (s.weekday === -1 ? "Every day" : WEEKDAYS[s.weekday]) + " at " + hhmm(s.hour, s.minute);
+  const text = s.do === "message" && s.text ? " (" + s.text + ")" : "";
+  const uptime = s.min_uptime_days > 0 ? ", only if running for at least " + s.min_uptime_days + " days" : "";
+  return when + ": " + (known ? known[1] : s.do) + text + uptime;
+}
+
+// One row per schedule, or a note when there are none.
+function scheduleRows(c) {
+  const items = list(c.schedules);
+  if (!items.length) return [el("p", { className: "dim", textContent: "No schedules yet." })];
+  return items.map(s => el("div", { className: "saved" },
+    el("span", { textContent: scheduleText(s) }),
+    button("Delete", () => confirm("Delete this schedule?") && scheduleRequest({ do: "delete", id: s.id }), "bad")));
+}
+
+// Rebuilds only the list, from the latest report, after an add or delete.
+function showSchedules() {
+  const box = $("schedules"), c = computers.find(x => x.id === shown);
+  if (box && c) box.replaceChildren(...scheduleRows(c));
+}
+
+async function scheduleRequest(body) {
+  const note = $("schednote");
+  try { await api("/api/schedule", body); note.className = "ok"; note.textContent = body.do === "add" ? "Scheduled." : "Deleted."; await load(); showSchedules(); }
+  catch (e) { note.className = "bad"; note.textContent = e.message; }
+}
+
+function scheduleSection(c) {
+  const action = el("select", {}, ...SCHEDULE_ACTIONS.map(([v, t]) => el("option", { value: v, textContent: t })));
+  const message = el("input", { type: "text", placeholder: "A message to show on their screen", maxLength: 500 });
+  const day = el("select", {}, el("option", { value: -1, textContent: "Every day" }), ...WEEKDAYS.map((d, i) => el("option", { value: i, textContent: d })));
+  const time = el("input", { type: "time", value: "08:00" });
+  const uptime = el("input", { type: "number", min: 0, placeholder: "Any" });
+  const add = () => {
+    if (!time.value) { $("schednote").className = "bad"; $("schednote").textContent = "Pick a time."; return; }
+    const [hour, minute] = time.value.split(":").map(Number);
+    const body = { do: "add", device: c.id, action: action.value, weekday: Number(day.value), hour, minute, min_uptime_days: Number(uptime.value) || 0 };
+    if (action.value === "message") body.text = message.value;
+    scheduleRequest(body);
+  };
+  return el("section", {}, el("h3", { textContent: "Schedule" }), el("div", { id: "schedules" }, ...scheduleRows(c)),
+    el("label", {}, "Action", action), el("label", {}, "Message (for Show a message)", message),
+    el("div", { className: "row" }, el("label", {}, "Day", day), el("label", {}, "Time", time)),
+    el("label", {}, "Only if running for at least (days, optional)", uptime),
+    el("div", { className: "row" }, button("Add schedule", add)),
+    el("p", { id: "schednote" }));
 }
 
 async function startTerminal(id) {
