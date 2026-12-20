@@ -36,6 +36,7 @@ usermod -p '*' hatunnel   # no password, but keys are allowed
 install -d -m 755 /opt/helpagent /etc/helpagent
 install -d -m 700 -o helpagent -g helpagent /var/lib/helpagent
 install -m 644 "$src/hub.py" "$src/index.html" "$src/app.js" "$src/sftp.py" /opt/helpagent/
+install -m 755 "$src/backup.sh" /opt/helpagent/backup.sh
 
 # the terminal library, served from here and checked against known contents
 fetch() {
@@ -111,6 +112,29 @@ WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
 systemctl enable helpagent && systemctl restart helpagent
+
+# nightly backup of the server data (see backup.sh)
+cat > /etc/systemd/system/helpagent-backup.service <<'UNIT'
+[Unit]
+Description=Help Agent nightly backup
+
+[Service]
+Type=oneshot
+ExecStart=/opt/helpagent/backup.sh
+UNIT
+cat > /etc/systemd/system/helpagent-backup.timer <<'UNIT'
+[Unit]
+Description=Run the Help Agent backup every day
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now helpagent-backup.timer
 
 # Oracle's Ubuntu images block these ports by default
 for p in 80 443; do
