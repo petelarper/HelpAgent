@@ -1,3 +1,4 @@
+try { const t = localStorage.getItem("ha_theme"); if (t) document.documentElement.dataset.theme = t; } catch {}
 // Sign-in form: posts the password and optional code, then goes to the console on success.
 // Messages come from the server as plain text and are shown with textContent only.
 const form = document.getElementById("form");

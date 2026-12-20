@@ -495,8 +495,9 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/addon-fit.js": ("addon-fit.js", "text/javascript"),
           "/xterm.css": ("xterm.css", "text/css")}
 PUBLIC = {"/login": ("login.html", "text/html; charset=utf-8"),
+          "/app.css": ("app.css", "text/css; charset=utf-8"),
           "/login.js": ("login.js", "text/javascript; charset=utf-8")}
-CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
+CSP = "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
 
 
 class Handler(BaseHTTPRequestHandler):

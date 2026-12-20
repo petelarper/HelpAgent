@@ -36,7 +36,7 @@ usermod -p '*' hatunnel   # no password, but keys are allowed
 install -d -m 755 /opt/helpagent /etc/helpagent
 install -d -m 700 -o helpagent -g helpagent /var/lib/helpagent
 install -m 644 "$src/hub.py" "$src/index.html" "$src/app.js" "$src/sftp.py" "$src/auth.py" "$src/history.py" \
-  "$src/schedule.py" "$src/login.html" "$src/login.js" /opt/helpagent/
+  "$src/schedule.py" "$src/login.html" "$src/login.js" "$src/app.css" /opt/helpagent/
 install -m 755 "$src/backup.sh" /opt/helpagent/backup.sh
 
 # the terminal library, served from here and checked against known contents
