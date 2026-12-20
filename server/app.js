@@ -119,11 +119,120 @@ function showFiles() {
   }));
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+const signal = s => s < 0 ? s + " dBm" : s + "%";
+const backupWhen = d => d === 0 ? "Today" : d === 1 ? "Yesterday" : d + " days ago";
+
+// Extra rows for the device page's details list (memory, CPU, Wi-Fi, backup, battery health, internet).
+function moreRows(r) {
+  const rows = [["Memory", typeof r.mem_used_pct === "number" ? r.mem_used_pct + "% in use" : undefined],
+    ["CPU", typeof r.cpu_load === "number" ? r.cpu_load + "% busy" : undefined],
+    ["Wi-Fi", r.wifi ? r.wifi + (typeof r.wifi_signal === "number" ? ", " + signal(r.wifi_signal) : "") : undefined],
+    ["Last backup", typeof r.last_backup_days === "number" ? backupWhen(r.last_backup_days) : undefined],
+    ["Battery health", typeof r.battery_health === "number" ? r.battery_health + "%" : r.battery_health || undefined],
+    ["Internet", r.internet === undefined ? undefined : r.internet ? "Connected" : "No connection"]];
+  return rows.filter(([, v]) => v !== undefined && v !== "").flatMap(([k, v]) => [el("dt", { textContent: k }), el("dd", { textContent: v })]);
+}
+
+// A small line chart drawn as inline SVG. points are [time, value], oldest first.
+function spark(points, label) {
+  const ts = points.map(p => p[0]), vs = points.map(p => p[1]);
+  const t0 = Math.min(...ts), t1 = Math.max(...ts), v0 = Math.min(...vs), v1 = Math.max(...vs);
+  const xy = ([t, v]) => {
+    const x = t1 > t0 ? (t - t0) / (t1 - t0) : 0.5, y = v1 > v0 ? (v - v0) / (v1 - v0) : 0.5;
+    return (2 + x * 296).toFixed(1) + "," + (58 - y * 56).toFixed(1);
+  };
+  const svg = document.createElementNS(SVG_NS, "svg"), line = document.createElementNS(SVG_NS, "polyline");
+  svg.setAttribute("viewBox", "0 0 300 60");
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("class", "spark");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", label);
+  line.setAttribute("points", points.map(xy).join(" "));
+  svg.append(line);
+  return svg;
+}
+
+// The 30-day history for the device page: one fetch at most every 60 s.
+let hist = null, histAt = 0, histBusy = false;
+function refreshHistory(c) {
+  if (histBusy || (hist && hist.id === c.id && Date.now() - histAt < 60000)) return;
+  const id = c.id;
+  histBusy = true;
+  api("/api/history?id=" + encodeURIComponent(id))
+    .then(d => { hist = { id, ...d }; }, () => { hist = { id, error: true }; })
+    .finally(() => {
+      histBusy = false; histAt = Date.now();
+      const cur = computers.find(x => x.id === id);
+      if (shown === id && cur) status(cur);
+    });
+}
+
+function historyBox(h) {
+  const box = el("div", { className: "history" }, el("h3", { textContent: "Last 30 days" }));
+  if (!h) return box.append(el("p", { className: "dim", textContent: "Loading history…" })), box;
+  if (h.error) return box.append(el("p", { className: "dim", textContent: "History is not available right now." })), box;
+  const series = list(h.series);
+  const chart = (key, label, unit) => {
+    const pts = series.filter(s => typeof s[key] === "number").map(s => [s.t, s[key]]);
+    if (!pts.length) return el("p", { className: "dim", textContent: label + ": no readings yet." });
+    const last = pts[pts.length - 1][1];
+    return el("div", { className: "chart" }, el("p", { textContent: label + ": " + last + unit + " now" }),
+      pts.length > 1 ? spark(pts, label) : el("p", { className: "dim", textContent: "Not enough readings for a chart yet." }));
+  };
+  const events = list(h.events).slice(0, 30).map(e => el("p", { className: e.cleared_at ? "dim" : "bad",
+    textContent: "Started " + ago(e.at) + (e.cleared_at ? ", cleared " + ago(e.cleared_at) : "") + ": " + e.text }));
+  box.append(chart("disk_free_gb", "Disk free", " GB"), chart("battery", "Battery", "%"), el("h3", { textContent: "History" }),
+    ...(events.length ? events : [el("p", { className: "dim", textContent: "No problems recorded." })]));
+  return box;
+}
+
 function status(c) {
-  const box = $("status");
-  box.replaceChildren(el("h2", { textContent: c.name }), ...health(c), details(c));
+  const box = $("status"), dl = details(c);
+  dl.append(...moreRows(c.report));
+  box.replaceChildren(el("h2", { textContent: c.name }), ...health(c), dl);
   if (c.waiting.length) box.append(el("p", { className: "dim", textContent: "Waiting for the computer: " + c.waiting.join(", ") }));
+  box.append(historyBox(hist && hist.id === c.id ? hist : null));
+  refreshHistory(c);
   $("log").replaceChildren(...c.log.map(e => el("p", { className: "dim", textContent: ago(e.at) + ": " + e.text })));
+}
+
+// Home page: one card per computer, with its gear cards underneath.
+function firstLine(c) {
+  const r = c.report;
+  if (!c.online) return "Offline.";
+  if (list(r.problems).length) return r.problems[0];
+  if (r.internet === false) return "This computer has no internet connection.";
+  const g = list(r.gear).find(g => !g.online);
+  return g ? g.name + " is not answering." : "Everything looks fine.";
+}
+
+function inkRow(s) {
+  const known = typeof s.level === "number" && s.level >= 0, pct = known ? Math.min(100, s.level) : 0;
+  const fill = el("span", { className: pct < 15 ? "low" : "" });
+  fill.style.width = pct + "%";
+  return el("div", { className: "ink" }, el("span", { textContent: s.name }),
+    known ? el("div", { className: "bar" }, fill) : el("span", { className: "dim", textContent: "level unknown" }),
+    el("span", { textContent: known ? pct + "%" : "" }));
+}
+
+function gearCard(g, online) {
+  const state = !online ? "not checked" : !g.online ? "not answering" : g.state === "stopped" ? "stopped" : "connected";
+  const cls = !online ? "dim" : g.online ? "ok" : "bad";
+  return el("div", { className: "gear" }, el("div", {}, el("strong", { textContent: g.name }), " ", el("span", { className: cls, textContent: state })),
+    ...list(g.supplies).map(inkRow));
+}
+
+function homeCard(c) {
+  const r = c.report, bad = c.online && (list(r.problems).length || r.internet === false || list(r.gear).some(g => !g.online));
+  const dot = !c.online ? "off" : bad ? "bad" : "ok", cls = !c.online ? "dim" : bad ? "bad" : "ok";
+  return el("a", { className: "card", href: "#" + c.id },
+    el("section", {},
+      el("h2", {}, el("span", { className: "dot " + dot }), c.name),
+      el("p", { className: cls, textContent: firstLine(c) }),
+      el("p", { className: "dim", textContent: r.checked ? "Last seen " + ago(r.checked) : "Never seen yet." }),
+      el("p", { className: "dim", textContent: c.notes }),
+      ...list(r.gear).map(g => gearCard(g, c.online))));
 }
 
 async function send(body, done) {
@@ -264,9 +373,7 @@ function render() {
   $("device").hidden = !c;
   if (c) { if (shown !== id) { stopTerminal(); shown = id; open(c); } else status(c); return; }
   stopTerminal(); shown = null; $("device").replaceChildren();
-  $("list").replaceChildren(...computers.map(c => el("a", { className: "card", href: "#" + c.id },
-    el("section", {}, el("h2", { textContent: c.name }), ...health(c),
-      el("p", { className: "dim", textContent: c.notes })))));
+  $("list").replaceChildren(...computers.map(homeCard));
 }
 
 async function load() {
