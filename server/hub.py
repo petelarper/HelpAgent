@@ -186,7 +186,8 @@ def computers():
             ssh = """ssh %s-o ProxyCommand="ssh %s-W %%h:%%p %s@%s" -p %d '%s'@localhost""" % (
                 identity, identity, setting("login", "ubuntu"), vm, v["port"], user)
         out.append({"id": i, "name": v["name"], "notes": v.get("notes", ""), "gear": v["gear"],
-                    "shell": v.get("shell", True), "log": v.get("log", []), "ssh": ssh, "report": r,
+                    "shell": v.get("shell", True), "screen": v.get("screen", False),
+                    "log": v.get("log", []), "ssh": ssh, "report": r,
                     "waiting": [c["do"] for c in v.get("pending", [])],
                     "online": time.time() - r.get("checked", 0) < 180})
     return out
@@ -209,7 +210,8 @@ def change(body):
             gear_list = [{"name": str(g["name"]).strip()[:40], "host": str(g["host"]).strip()} for g in body["gear"]][:30]
             if not all(g["name"] and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:-]{0,252}", g["host"]) for g in gear_list):
                 raise ValueError("Each device needs a name and an address such as 192.168.1.1")
-            v.update(name=name, notes=str(body.get("notes", ""))[:2000], gear=gear_list, shell=bool(body["shell"]))
+            v.update(name=name, notes=str(body.get("notes", ""))[:2000], gear=gear_list, shell=bool(body["shell"]),
+                     screen=bool(body.get("screen", False)))
             note(v, "Settings saved")
         elif do in ("message", "restart", "update"):
             command = {"do": do}
@@ -292,8 +294,10 @@ class Terminal:
         if sum(not t.closed for t in list(terminals.values())) >= 4:
             raise ValueError("Too many terminals are open.")
         os_name = str(read(STATE / (i + ".json"), {}).get("os", ""))
-        self.screen_cmd = (WINDOWS_SCREEN if "windows" in os_name.lower() else
-                           MAC_SCREEN if "mac" in os_name.lower() else None)
+        self.screen_cmd = None
+        if v.get("screen", False):
+            self.screen_cmd = (WINDOWS_SCREEN if "windows" in os_name.lower() else
+                               MAC_SCREEN if "mac" in os_name.lower() else None)
         self.device, self.data, self.closed, self.seen = i, b"", False, time.time()
         self.changed = threading.Condition()
         self.fd, child = os.openpty()
@@ -311,7 +315,7 @@ class Terminal:
     def screenshot(self):
         """A single view-only image of the screen, not a remote-control session."""
         if not self.screen_cmd:
-            raise ValueError("Screen view is not available for this computer.")
+            raise ValueError("Turn on screen access for this computer in its settings first.")
         if self.closed or not self.socket.exists():
             raise ValueError("Open a shell and enter your passphrase first.")
         args = ["ssh", "-F", "/dev/null", "-o", 'ControlPath="%s"' % self.socket, "-o", "ControlMaster=no",

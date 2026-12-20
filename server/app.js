@@ -135,14 +135,15 @@ async function send(body, done) {
 // The settings page is built once, so refreshing never overwrites what you are typing.
 function open(c) {
   const name = el("input", { type: "text", value: c.name }), notes = el("textarea", { rows: 3, value: c.notes });
-  const shell = el("input", { type: "checkbox", checked: c.shell }), gear = el("div");
+  const shell = el("input", { type: "checkbox", checked: c.shell });
+  const screenOn = el("input", { type: "checkbox", checked: c.screen }), gear = el("div");
   const addGear = (g = { name: "", host: "" }) => {
     const row = el("div", { className: "row" }, el("input", { type: "text", value: g.name, placeholder: "Router" }), el("input", { type: "text", value: g.host, placeholder: "192.168.1.1" }));
     row.append(el("button", { textContent: "Delete", onclick: () => row.remove() }));
     gear.append(row);
   };
   c.gear.forEach(addGear);
-  const save = () => send({ id: c.id, do: "save", name: name.value, notes: notes.value, shell: shell.checked,
+  const save = () => send({ id: c.id, do: "save", name: name.value, notes: notes.value, shell: shell.checked, screen: screenOn.checked,
     gear: [...gear.children].map(r => { const [n, h] = r.querySelectorAll("input"); return { name: n.value, host: h.value }; }).filter(g => g.name || g.host) }, "Saved.");
   const message = el("input", { type: "text", placeholder: "A message to show on their screen", maxLength: 500 });
   const cmdName = el("input", { type: "text", placeholder: "Name, such as Disk usage", maxLength: 60 });
