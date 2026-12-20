@@ -36,8 +36,8 @@ def mac():
              "cpu_load": parse_loadavg(run(["sysctl", "-n", "vm.loadavg"]), run(["sysctl", "-n", "hw.ncpu"])),
              "last_backup_days": parse_backup_days(run(["tmutil", "latestbackup"]))}
     info.update({k: v for k, v in stats.items() if v is not None})
-    info.update(parse_airport(run(["system_profiler", "SPAirPortDataType"], 60)))
-    info.update(parse_power_profile(run(["system_profiler", "SPPowerDataType"], 60)))
+    info.update(parse_airport(slow(["system_profiler", "SPAirPortDataType"])))
+    info.update(parse_power_profile(slow(["system_profiler", "SPPowerDataType"])))
     fw = run(["/usr/libexec/ApplicationFirewall/socketfilterfw", "--getglobalstate"]).lower()
     if fw:
         info["firewall"] = "disabled" not in fw
@@ -92,6 +92,17 @@ def windows():
 
 
 _update_cache = (0, None)
+_slow_cache = {}
+
+
+def slow(args, every=1800):
+    """Output of a slow command such as system_profiler, run at most every half hour."""
+    key = tuple(args)
+    when, out = _slow_cache.get(key, (0, ""))
+    if time.time() - when >= every:
+        when, out = time.time(), run(args, 60)
+        _slow_cache[key] = (when, out)
+    return out
 
 
 def mac_updates():

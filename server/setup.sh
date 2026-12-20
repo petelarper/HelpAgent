@@ -35,7 +35,8 @@ usermod -p '*' hatunnel   # no password, but keys are allowed
 
 install -d -m 755 /opt/helpagent /etc/helpagent
 install -d -m 700 -o helpagent -g helpagent /var/lib/helpagent
-install -m 644 "$src/hub.py" "$src/index.html" "$src/app.js" "$src/sftp.py" /opt/helpagent/
+install -m 644 "$src/hub.py" "$src/index.html" "$src/app.js" "$src/sftp.py" "$src/auth.py" "$src/history.py" \
+  "$src/schedule.py" "$src/login.html" "$src/login.js" /opt/helpagent/
 install -m 755 "$src/backup.sh" /opt/helpagent/backup.sh
 
 # the terminal library, served from here and checked against known contents
@@ -177,6 +178,7 @@ server {
     ssl_certificate /etc/letsencrypt/live/$host/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/$host/privkey.pem;
     client_max_body_size 64k;
+    proxy_set_header X-Real-IP \$remote_addr;
     location / { proxy_pass http://127.0.0.1:8767; }
     location = /api/files/upload { client_max_body_size 200m; proxy_request_buffering off; proxy_pass http://127.0.0.1:8767; }
 }

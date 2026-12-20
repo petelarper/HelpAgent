@@ -107,6 +107,16 @@ def act(action):
         subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL, creationflags=collect.NO_WINDOW)
 
 
+def gear_problems(info):
+    """Plain-English problems from the internet check and printer ink levels."""
+    found = [] if info.get("internet", True) else ["The internet is not working."]
+    for g in info.get("gear", []):
+        for supply in g.get("supplies", []):
+            if isinstance(supply.get("level"), int) and supply["level"] <= 10:
+                found.append("%s is low on %s." % (g["name"], supply["name"]))
+    return found
+
+
 GEAR_CACHE = {}   # host -> (time asked, printer details), so printers are asked at most once an hour
 
 
@@ -125,6 +135,7 @@ def report(gear):
             item.update({k: v for k, v in (found or {}).items() if k in ("supplies", "state") and v is not None})
         items.append(item)
     info.update(version=VERSION, user=getuser(), gear=items, internet=collect.internet_ok())
+    info["problems"] = info.get("problems", []) + gear_problems(info)
     return call("/api/report", info)
 
 

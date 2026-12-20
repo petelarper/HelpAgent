@@ -55,6 +55,7 @@ POWER = """Power:
 class Tests(unittest.TestCase):
     def setUp(self):
         collect._update_cache = (0, None)
+        collect._slow_cache.clear()
 
     def test_vm_stat_used_memory(self):
         # (active + wired + compressed) pages x 16 KiB, against 16 GiB of RAM: 76%

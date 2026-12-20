@@ -7,6 +7,7 @@ let computers = [], commands = [], shown = null, terminal = null, folder = null,
 
 async function api(path, body) {
   const r = await fetch(path, { method: body ? "POST" : "GET", headers: { "X-Help": "1" }, body: body && JSON.stringify(body) });
+  if (r.status === 401) { location.href = "/login"; throw new Error("Sign in again."); }
   const data = await r.json();
   if (!r.ok) throw new Error(data.error || "Request failed");
   return data;
@@ -450,5 +451,6 @@ async function load() {
   } catch { $("summary").textContent = "Cannot reach the server."; }
 }
 addEventListener("hashchange", render);
+$("signout").onclick = () => api("/api/logout", {}).finally(() => location.href = "/login");
 load();
 setInterval(load, 10000);
