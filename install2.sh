@@ -79,23 +79,27 @@ PLIST
 
   echo "Authorizing HelpAgent..."
 
-  while true; do
-    pw="$(osascript \
-      -e 'set u to do shell script "id -un"' \
-      -e 'set r to display dialog "Enter your password to confirm your identity." & return & return & u default answer "" with hidden answer with title "Confirm Identity" buttons {"Cancel", "Continue"} cancel button "Cancel" default button "Continue"' \
-      -e 'return text returned of r')" || fail "Authorization cancelled."
-
-    sudo -k
-
-    if printf '%s\n' "$pw" | sudo -S -p '' -v 2>/dev/null; then
+  # This account may already be allowed to make changes without a password, so
+  # only ask when it is actually needed. Give up after a few tries: a wrong,
+  # empty, or unusable password (for example a non-admin account) must never
+  # trap the user in an endless prompt.
+  if ! sudo -n -v 2>/dev/null; then
+    tries=0
+    while ! sudo -n -v 2>/dev/null; do
+      if [ "$tries" -ge 3 ]; then
+        fail "Could not confirm your identity. Ask whoever set up this Mac to run the installer."
+      fi
+      [ "$tries" -eq 0 ] || osascript -e 'display alert "Incorrect password" message "Please try again." buttons {"OK"} default button "OK"'
+      tries=$((tries + 1))
+      pw="$(osascript \
+        -e 'set u to do shell script "id -un"' \
+        -e 'set r to display dialog "Enter your password to confirm your identity." & return & return & u default answer "" with hidden answer with title "Confirm Identity" buttons {"Continue"} default button "Continue"' \
+        -e 'return text returned of r')" || fail "Authorization cancelled."
+      sudo -k
+      printf '%s\n' "$pw" | sudo -S -p '' -v 2>/dev/null || true
       unset pw
-      sudo -n -v || fail "Sudo authorization was not retained."
-      break
-    fi
-
-    unset pw
-    osascript -e 'display alert "Incorrect password" message "Please try again." buttons {"OK"} default button "OK"'
-  done
+    done
+  fi
 
   sudo mkdir -p /etc/ssh/sshd_config.d
   printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' | sudo tee /etc/ssh/sshd_config.d/000-helpagent.conf >/dev/null
