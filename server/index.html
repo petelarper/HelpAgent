@@ -4,9 +4,9 @@
 <title>Help Agent admin</title>
 <link rel="stylesheet" href="/xterm.css">
 <style>
-  :root { --bg:#faf9f6; --card:#fff; --ink:#1c1b19; --dim:#65625c; --line:#e4e1da; --ok:#1d6b3f; --bad:#a3400f; }
+  :root { --bg:#faf9f6; --card:#fff; --ink:#1c1b19; --dim:#65625c; --line:#e4e1da; --ok:#1d6b3f; --bad:#a3400f; --off:#8d8a83; }
   @media (prefers-color-scheme: dark) {
-    :root { --bg:#151513; --card:#1e1e1b; --ink:#f0eee8; --dim:#a5a29a; --line:#33322e; --ok:#6fcf97; --bad:#f2a26b; }
+    :root { --bg:#151513; --card:#1e1e1b; --ink:#f0eee8; --dim:#a5a29a; --line:#33322e; --ok:#6fcf97; --bad:#f2a26b; --off:#7a776f; }
   }
   body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui, sans-serif; }
   main { max-width:860px; margin:0 auto; padding:28px 16px; }
@@ -31,6 +31,22 @@
   textarea { font-family:ui-monospace, monospace; margin-top:6px; }
   #screen { max-width:100%; border-radius:6px; margin-top:6px; }
   [hidden] { display:none; }
+  #list:not([hidden]) { display:grid; grid-template-columns:repeat(auto-fill, minmax(240px, 1fr)); gap:14px; }
+  #list section { margin-top:0; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:8px; vertical-align:middle; }
+  .dot.ok { background:var(--ok); } .dot.bad { background:var(--bad); } .dot.off { background:var(--off); }
+  .gear { border-top:1px solid var(--line); margin-top:10px; padding-top:8px; font-size:.9rem; }
+  .ink { display:flex; align-items:center; gap:8px; margin-top:4px; color:var(--dim); font-size:.85rem; }
+  .ink > span:first-child { min-width:72px; }
+  .bar { flex:1; height:6px; background:var(--line); border-radius:3px; overflow:hidden; }
+  .bar > span { display:block; height:100%; background:var(--ok); }
+  .bar > span.low { background:var(--bad); }
+  .history { margin-top:16px; }
+  .history h3 { margin-top:14px; }
+  .chart { margin-top:6px; }
+  .spark { display:block; width:100%; height:60px; margin-top:4px; }
+  .spark polyline { fill:none; stroke:var(--ok); stroke-width:2; vector-effect:non-scaling-stroke; }
+  .history p { font-size:.9rem; overflow-wrap:anywhere; }
 </style>
 <main>
   <h1>Help Agent</h1>
