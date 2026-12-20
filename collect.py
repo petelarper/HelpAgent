@@ -26,9 +26,18 @@ def mac():
     boot = re.search(r"sec = (\d+)", run(["sysctl", "-n", "kern.boottime"]))
     if boot:
         info["uptime_days"] = int((time.time() - int(boot.group(1))) // 86400)
-    updates = run(["defaults", "read", "/Library/Preferences/com.apple.SoftwareUpdate", "LastUpdatesAvailable"])
-    if updates.isdigit():
-        info["updates"] = int(updates)
+    su = mac_updates()
+    legacy = run(["defaults", "read", "/Library/Preferences/com.apple.SoftwareUpdate", "LastUpdatesAvailable"])
+    if su is None and legacy.isdigit():
+        su = int(legacy)
+    if su is not None:
+        info["updates"] = su
+    stats = {"mem_used_pct": parse_vm_stat(run(["vm_stat"]), run(["sysctl", "-n", "hw.memsize"])),
+             "cpu_load": parse_loadavg(run(["sysctl", "-n", "vm.loadavg"]), run(["sysctl", "-n", "hw.ncpu"])),
+             "last_backup_days": parse_backup_days(run(["tmutil", "latestbackup"]))}
+    info.update({k: v for k, v in stats.items() if v is not None})
+    info.update(parse_airport(run(["system_profiler", "SPAirPortDataType"], 60)))
+    info.update(parse_power_profile(run(["system_profiler", "SPPowerDataType"], 60)))
     fw = run(["/usr/libexec/ApplicationFirewall/socketfilterfw", "--getglobalstate"]).lower()
     if fw:
         info["firewall"] = "disabled" not in fw
@@ -61,6 +70,15 @@ try {
 $r.restart_needed = Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'
 $r.printers = @(Get-CimInstance Win32_Printer | Where-Object { $_.Name -notmatch 'Microsoft|OneNote|Fax' } |
   ForEach-Object { @{ name = $_.Name; ok = -not $_.WorkOffline } })
+if ($os.TotalVisibleMemorySize) { $r.mem_used_pct = [int][math]::Floor(100 * (1 - $os.FreePhysicalMemory / $os.TotalVisibleMemorySize)) }
+$avg = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average
+if ($avg -ne $null) { $r.cpu_load = [int]$avg }
+$w = (netsh wlan show interfaces) | Out-String
+if ($w -match '(?m)^[ \t]*SSID[ \t]*:[ \t]*([^\r\n]+?)[ \t\r]*$') { $r.wifi = $matches[1] }
+if ($w -match 'Signal[ \t]*:[ \t]*(\d+)%') { $r.wifi_signal = [int]$matches[1] }
+$full = Get-CimInstance -Namespace root/wmi -ClassName BatteryFullChargedCapacity | Select-Object -First 1
+$design = Get-CimInstance -Namespace root/wmi -ClassName BatteryStaticData | Select-Object -First 1
+if ($full -and $design -and $design.DesignedCapacity) { $r.battery_health = [int][math]::Round(100 * $full.FullChargedCapacity / $design.DesignedCapacity) }
 $r | ConvertTo-Json -Depth 4 -Compress
 """
 
@@ -71,6 +89,87 @@ def windows():
         return json.loads(out)
     except ValueError:
         return {"os": "Windows " + platform.release(), "failed": True}
+
+
+_update_cache = (0, None)
+
+
+def mac_updates():
+    """`softwareupdate -l` is slow, so it runs at most once a day. None if unknown."""
+    global _update_cache
+    if time.time() - _update_cache[0] >= 86400:
+        _update_cache = (time.time(), parse_softwareupdate(run(["softwareupdate", "-l"], 120)))
+    return _update_cache[1]
+
+
+def parse_vm_stat(text, memsize):
+    """Output of `vm_stat` and `sysctl -n hw.memsize`. Used memory = active + wired + compressed pages."""
+    size = re.search(r"page size of (\d+) bytes", text)
+    pages = {k: int(v) for k, v in re.findall(r"Pages (active|wired down|occupied by compressor):\s+(\d+)", text)}
+    try:
+        total = int(memsize)
+    except ValueError:
+        return None
+    if not size or len(pages) < 3 or total <= 0:
+        return None
+    used = (pages["active"] + pages["wired down"] + pages["occupied by compressor"]) * int(size.group(1))
+    return min(100, int(used * 100 / total))
+
+
+def parse_loadavg(text, ncpu):
+    """Output of `sysctl -n vm.loadavg` ("{ 1.20 1.10 1.05 }") and `sysctl -n hw.ncpu`. 1-minute load as a percent."""
+    m = re.search(r"\d+(?:\.\d+)?", text)
+    try:
+        cores = int(ncpu)
+    except ValueError:
+        return None
+    return int(float(m.group(0)) * 100 / cores) if m and cores > 0 else None
+
+
+def parse_power_profile(text):
+    """Output of `system_profiler SPPowerDataType`: battery cycle count and condition."""
+    out = {}
+    cycles = re.search(r"Cycle Count:\s*(\d+)", text)
+    cond = re.search(r"Condition:\s*(.+)", text)
+    if cycles:
+        out["battery_cycles"] = int(cycles.group(1))
+    if cond:
+        out["battery_health"] = cond.group(1).strip()
+    return out
+
+
+def parse_softwareupdate(text):
+    """Output of `softwareupdate -l`: how many updates are waiting, or None if unclear."""
+    if "No new software available" in text:
+        return 0
+    n = len(re.findall(r"^\s*\* Label:", text, re.M))
+    return n or None
+
+
+def parse_airport(text):
+    """Output of `system_profiler SPAirPortDataType`: current Wi-Fi network name and signal in dBm."""
+    out = {}
+    name = re.search(r"Current Network Information:\s*\n\s*(.+?):\s*\n", text)
+    sig = re.search(r"Signal / Noise:\s*(-?\d+)\s*dBm", text)
+    if name:
+        out["wifi"] = name.group(1).strip()
+    if sig:
+        out["wifi_signal"] = int(sig.group(1))
+    return out
+
+
+def parse_backup_days(text, now=None):
+    """Output of `tmutil latestbackup`, a path ending in a date like 2026-12-10-093015. Days since that date."""
+    m = re.search(r"(\d{4})-(\d{2})-(\d{2})", text)
+    if not m:
+        return None
+    try:
+        day = time.mktime(time.strptime(m.group(0), "%Y-%m-%d"))
+    except ValueError:
+        return None
+    today = time.strftime("%Y-%m-%d", time.localtime(now if now is not None else time.time()))
+    # round() absorbs the one-hour shift when daylight saving time changes
+    return round((time.mktime(time.strptime(today, "%Y-%m-%d")) - day) / 86400)
 
 
 def ping(host):
@@ -102,6 +201,13 @@ def problems(info):
         found.append("Virus protection is turned off.")
     if info.get("firewall") is False:
         found.append("The firewall is turned off.")
+    if info.get("mem_used_pct", 0) >= 90:
+        found.append("Memory is nearly full. Closing some apps may help.")
+    if info.get("last_backup_days", 0) >= 14:
+        found.append("The last backup was %d days ago." % info["last_backup_days"])
+    bh = info.get("battery_health")
+    if bh in ("Service Recommended", "Replace Soon", "Service Battery") or (isinstance(bh, int) and bh < 60):
+        found.append("The battery is worn out and may need replacing.")
     found += ["The printer %s is not ready." % p["name"] for p in info.get("printers", []) if not p["ok"]]
     return found
 
