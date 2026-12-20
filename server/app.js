@@ -187,6 +187,7 @@ function open(c) {
     el("section", {}, el("h3", { textContent: "Settings" }),
       el("label", {}, "Name", name), el("label", {}, "Notes", notes),
       el("label", {}, shell, " Allow shell access"),
+      el("label", {}, screenOn, " Allow screen view (off by default; macOS also needs Screen Recording allowed once)"),
       el("label", { textContent: "Other devices this computer checks" }), gear,
       el("div", { className: "row" }, button("Add device", () => addGear()), button("Save", save))),
     el("section", {}, el("h3", { textContent: "Activity" }), el("div", { id: "log" })));
