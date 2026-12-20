@@ -86,11 +86,24 @@ def act(action):
         subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL, creationflags=collect.NO_WINDOW)
 
 
+GEAR_CACHE = {}   # host -> (time asked, printer details), so printers are asked at most once an hour
+
+
 def report(gear):
     """Send one report. The reply has the gear to ping, any button presses, and whether shell is allowed."""
     info = collect.report()
-    info.update(version=VERSION, user=getuser(),
-                gear=[{"name": g["name"], "online": collect.ping(g["host"])} for g in gear])
+    items = []
+    for g in gear:
+        item = {"name": g["name"], "online": collect.ping(g["host"])}
+        if item["online"]:
+            now = time.time()
+            when, found = GEAR_CACHE.get(g["host"], (0, None))
+            if now - when >= 3600:
+                when, found = now, collect.ipp_supplies(g["host"])
+                GEAR_CACHE[g["host"]] = (when, found)
+            item.update({k: v for k, v in (found or {}).items() if k in ("supplies", "state") and v is not None})
+        items.append(item)
+    info.update(version=VERSION, user=getuser(), gear=items, internet=collect.internet_ok())
     return call("/api/report", info)
 
 

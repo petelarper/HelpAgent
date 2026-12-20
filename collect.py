@@ -113,3 +113,88 @@ def report(name=""):
                 disk_free_gb=int(disk.free / 1e9), disk_total_gb=int(disk.total / 1e9))
     info["problems"] = problems(info)
     return info
+
+
+def internet_ok():
+    """True if a quick HTTPS request to a well-known server gets an answer."""
+    import ssl, urllib.error, urllib.request
+    for url in ("https://www.google.com/generate_204", "https://1.1.1.1"):
+        try:
+            req = urllib.request.Request(url, method="HEAD")
+            with urllib.request.urlopen(req, timeout=5, context=ssl.create_default_context()):
+                return True
+        except urllib.error.HTTPError:
+            return True   # the server answered, so the internet is there
+        except Exception:
+            continue
+    return False
+
+
+def _ipp_attr(tag, name, value):
+    """One IPP attribute: tag, name and text value. An empty name adds another value to the one before."""
+    n, v = name.encode(), value.encode()
+    return bytes([tag]) + len(n).to_bytes(2, "big") + n + len(v).to_bytes(2, "big") + v
+
+
+def _ipp_value(tag, raw):
+    """Turn raw IPP value bytes into a Python value."""
+    if tag in (0x21, 0x23) and len(raw) == 4:   # integer, enum
+        return int.from_bytes(raw, "big", signed=tag == 0x21)
+    if tag == 0x22:   # boolean
+        return raw[:1] == b"\x01"
+    if tag in (0x35, 0x36, 0x41, 0x42, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A):   # text, names, keywords, uris
+        return raw.decode("utf-8", "replace")
+    return raw
+
+
+def parse_ipp(data):
+    """Read an IPP response into {attribute name: [values]}. Pure function, no network."""
+    found, name, pos = {}, None, 8   # skip version, status code and request id
+    while pos + 3 <= len(data):
+        tag = data[pos]
+        pos += 1
+        if tag == 0x03:   # end of attributes
+            break
+        if tag < 0x10:   # group tag, such as printer attributes
+            name = None
+            continue
+        size = int.from_bytes(data[pos:pos + 2], "big")
+        text = data[pos + 2:pos + 2 + size]
+        pos += 2 + size
+        size = int.from_bytes(data[pos:pos + 2], "big")
+        raw = data[pos + 2:pos + 2 + size]
+        pos += 2 + size
+        if text:
+            name = text.decode("utf-8", "replace")
+        if name is not None:
+            found.setdefault(name, []).append(_ipp_value(tag, raw))
+    return found
+
+
+def ipp_supplies(host):
+    """Ink or toner levels, state and reasons from a network printer over IPP. None if it cannot be asked."""
+    import urllib.request
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.\-:]*", host):
+        return None
+    names = ["marker-names", "marker-levels", "printer-state", "printer-state-reasons"]
+    body = b"\x01\x01\x00\x0b\x00\x00\x00\x01\x01"   # IPP 1.1, Get-Printer-Attributes, request 1
+    body += _ipp_attr(0x47, "attributes-charset", "utf-8") + _ipp_attr(0x48, "attributes-natural-language", "en")
+    body += _ipp_attr(0x45, "printer-uri", "ipp://%s/ipp/print" % host)
+    body += _ipp_attr(0x44, "requested-attributes", names[0])
+    body += b"".join(_ipp_attr(0x44, "", n) for n in names[1:]) + b"\x03"
+    req = urllib.request.Request("http://%s:631/ipp/print" % host, data=body,
+                                 headers={"Content-Type": "application/ipp"})
+    try:
+        with urllib.request.urlopen(req, timeout=4) as r:
+            attrs = parse_ipp(r.read(65536))
+    except Exception:
+        return None
+    if "printer-state" not in attrs and "marker-names" not in attrs:
+        return None   # answered, but not with IPP
+    levels = attrs.get("marker-levels", [])
+    supplies = [{"name": n, "level": l if isinstance(l, int) and 0 <= l <= 100 else None}
+                for n, l in zip(attrs.get("marker-names", []), levels + [None] * len(attrs.get("marker-names", [])))]
+    states = {3: "idle", 4: "printing", 5: "stopped"}
+    state = next((states.get(s) for s in attrs.get("printer-state", []) if states.get(s)), None)
+    reasons = [r for r in attrs.get("printer-state-reasons", []) if r != "none"]
+    return {"supplies": supplies, "state": state, "reasons": reasons}
