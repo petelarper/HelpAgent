@@ -56,6 +56,10 @@ def call(path, body=None):
 
 MESSAGE_PS = ("Add-Type -AssemblyName PresentationFramework; "
               "[System.Windows.MessageBox]::Show($env:HELP_TEXT, 'A message for you') | Out-Null")
+CLEAN_PS = ('Clear-RecycleBin -Force -ErrorAction SilentlyContinue; '
+            'Remove-Item "$env:TEMP\\*" -Recurse -Force -ErrorAction SilentlyContinue')
+CLEAR_JOBS_PS = "Get-Printer | ForEach-Object { Get-PrintJob -PrinterName $_.Name | Remove-PrintJob }"
+RESTART_PRINTING_MAC = "lpstat -p | awk '/^printer/{print $2}' | xargs -n1 cupsenable"
 
 
 def action_command(action):
@@ -73,6 +77,23 @@ def action_command(action):
                     "Your helper is restarting this computer in 5 minutes. Please save your work."]
         # the normal macOS restart box, with a countdown she can cancel
         return ["osascript", "-e", 'tell application "loginwindow" to \u00abevent aevtrrst\u00bb']
+    if do == "install_updates":
+        if win:
+            return ["usoclient", "StartInteractiveScan"]
+        # installing is root-only, so open the Software Update page for her instead
+        return ["open", "x-apple.systempreferences:com.apple.Software-Update-Settings.extension"]
+    if do == "clean_disk":
+        if win:
+            return ["powershell", "-NoProfile", "-NonInteractive", "-Command", CLEAN_PS]
+        return ["osascript", "-e", 'tell application "Finder" to empty trash']
+    if do == "clear_print_jobs":
+        if win:
+            return ["powershell", "-NoProfile", "-NonInteractive", "-Command", CLEAR_JOBS_PS]
+        return ["cancel", "-a", "-"]
+    if do == "restart_printing":
+        if win:
+            return ["powershell", "-NoProfile", "-NonInteractive", "-Command", "Restart-Service Spooler -Force"]
+        return ["sh", "-c", RESTART_PRINTING_MAC]  # fixed string, best effort
     return None
 
 
