@@ -7,6 +7,7 @@ let computers = [], commands = [], shown = null, terminal = null, folder = null,
 
 async function api(path, body) {
   const r = await fetch(path, { method: body ? "POST" : "GET", headers: { "X-Help": "1" }, body: body && JSON.stringify(body) });
+  if (r.status === 401) { location.href = "/login"; throw new Error("Sign in again."); }
   const data = await r.json();
   if (!r.ok) throw new Error(data.error || "Request failed");
   return data;
@@ -119,11 +120,120 @@ function showFiles() {
   }));
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+const signal = s => s < 0 ? s + " dBm" : s + "%";
+const backupWhen = d => d === 0 ? "Today" : d === 1 ? "Yesterday" : d + " days ago";
+
+// Extra rows for the device page's details list (memory, CPU, Wi-Fi, backup, battery health, internet).
+function moreRows(r) {
+  const rows = [["Memory", typeof r.mem_used_pct === "number" ? r.mem_used_pct + "% in use" : undefined],
+    ["CPU", typeof r.cpu_load === "number" ? r.cpu_load + "% busy" : undefined],
+    ["Wi-Fi", r.wifi ? r.wifi + (typeof r.wifi_signal === "number" ? ", " + signal(r.wifi_signal) : "") : undefined],
+    ["Last backup", typeof r.last_backup_days === "number" ? backupWhen(r.last_backup_days) : undefined],
+    ["Battery health", typeof r.battery_health === "number" ? r.battery_health + "%" : r.battery_health || undefined],
+    ["Internet", r.internet === undefined ? undefined : r.internet ? "Connected" : "No connection"]];
+  return rows.filter(([, v]) => v !== undefined && v !== "").flatMap(([k, v]) => [el("dt", { textContent: k }), el("dd", { textContent: v })]);
+}
+
+// A small line chart drawn as inline SVG. points are [time, value], oldest first.
+function spark(points, label) {
+  const ts = points.map(p => p[0]), vs = points.map(p => p[1]);
+  const t0 = Math.min(...ts), t1 = Math.max(...ts), v0 = Math.min(...vs), v1 = Math.max(...vs);
+  const xy = ([t, v]) => {
+    const x = t1 > t0 ? (t - t0) / (t1 - t0) : 0.5, y = v1 > v0 ? (v - v0) / (v1 - v0) : 0.5;
+    return (2 + x * 296).toFixed(1) + "," + (58 - y * 56).toFixed(1);
+  };
+  const svg = document.createElementNS(SVG_NS, "svg"), line = document.createElementNS(SVG_NS, "polyline");
+  svg.setAttribute("viewBox", "0 0 300 60");
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("class", "spark");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", label);
+  line.setAttribute("points", points.map(xy).join(" "));
+  svg.append(line);
+  return svg;
+}
+
+// The 30-day history for the device page: one fetch at most every 60 s.
+let hist = null, histAt = 0, histBusy = false;
+function refreshHistory(c) {
+  if (histBusy || (hist && hist.id === c.id && Date.now() - histAt < 60000)) return;
+  const id = c.id;
+  histBusy = true;
+  api("/api/history?id=" + encodeURIComponent(id))
+    .then(d => { hist = { id, ...d }; }, () => { hist = { id, error: true }; })
+    .finally(() => {
+      histBusy = false; histAt = Date.now();
+      const cur = computers.find(x => x.id === id);
+      if (shown === id && cur) status(cur);
+    });
+}
+
+function historyBox(h) {
+  const box = el("div", { className: "history" }, el("h3", { textContent: "Last 30 days" }));
+  if (!h) return box.append(el("p", { className: "dim", textContent: "Loading history…" })), box;
+  if (h.error) return box.append(el("p", { className: "dim", textContent: "History is not available right now." })), box;
+  const series = list(h.series);
+  const chart = (key, label, unit) => {
+    const pts = series.filter(s => typeof s[key] === "number").map(s => [s.t, s[key]]);
+    if (!pts.length) return el("p", { className: "dim", textContent: label + ": no readings yet." });
+    const last = pts[pts.length - 1][1];
+    return el("div", { className: "chart" }, el("p", { textContent: label + ": " + last + unit + " now" }),
+      pts.length > 1 ? spark(pts, label) : el("p", { className: "dim", textContent: "Not enough readings for a chart yet." }));
+  };
+  const events = list(h.events).slice(0, 30).map(e => el("p", { className: e.cleared_at ? "dim" : "bad",
+    textContent: "Started " + ago(e.at) + (e.cleared_at ? ", cleared " + ago(e.cleared_at) : "") + ": " + e.text }));
+  box.append(chart("disk_free_gb", "Disk free", " GB"), chart("battery", "Battery", "%"), el("h3", { textContent: "History" }),
+    ...(events.length ? events : [el("p", { className: "dim", textContent: "No problems recorded." })]));
+  return box;
+}
+
 function status(c) {
-  const box = $("status");
-  box.replaceChildren(el("h2", { textContent: c.name }), ...health(c), details(c));
+  const box = $("status"), dl = details(c);
+  dl.append(...moreRows(c.report));
+  box.replaceChildren(el("h2", { textContent: c.name }), ...health(c), dl);
   if (c.waiting.length) box.append(el("p", { className: "dim", textContent: "Waiting for the computer: " + c.waiting.join(", ") }));
+  box.append(historyBox(hist && hist.id === c.id ? hist : null));
+  refreshHistory(c);
   $("log").replaceChildren(...c.log.map(e => el("p", { className: "dim", textContent: ago(e.at) + ": " + e.text })));
+}
+
+// Home page: one card per computer, with its gear cards underneath.
+function firstLine(c) {
+  const r = c.report;
+  if (!c.online) return "Offline.";
+  if (list(r.problems).length) return r.problems[0];
+  if (r.internet === false) return "This computer has no internet connection.";
+  const g = list(r.gear).find(g => !g.online);
+  return g ? g.name + " is not answering." : "Everything looks fine.";
+}
+
+function inkRow(s) {
+  const known = typeof s.level === "number" && s.level >= 0, pct = known ? Math.min(100, s.level) : 0;
+  const fill = el("span", { className: pct < 15 ? "low" : "" });
+  fill.style.width = pct + "%";
+  return el("div", { className: "ink" }, el("span", { textContent: s.name }),
+    known ? el("div", { className: "bar" }, fill) : el("span", { className: "dim", textContent: "level unknown" }),
+    el("span", { textContent: known ? pct + "%" : "" }));
+}
+
+function gearCard(g, online) {
+  const state = !online ? "not checked" : !g.online ? "not answering" : g.state === "stopped" ? "stopped" : "connected";
+  const cls = !online ? "dim" : g.online ? "ok" : "bad";
+  return el("div", { className: "gear" }, el("div", {}, el("strong", { textContent: g.name }), " ", el("span", { className: cls, textContent: state })),
+    ...list(g.supplies).map(inkRow));
+}
+
+function homeCard(c) {
+  const r = c.report, bad = c.online && (list(r.problems).length || r.internet === false || list(r.gear).some(g => !g.online));
+  const dot = !c.online ? "off" : bad ? "bad" : "ok", cls = !c.online ? "dim" : bad ? "bad" : "ok";
+  return el("a", { className: "card", href: "#" + c.id },
+    el("section", {},
+      el("h2", {}, el("span", { className: "dot " + dot }), c.name),
+      el("p", { className: cls, textContent: firstLine(c) }),
+      el("p", { className: "dim", textContent: r.checked ? "Last seen " + ago(r.checked) : "Never seen yet." }),
+      el("p", { className: "dim", textContent: c.notes }),
+      ...list(r.gear).map(g => gearCard(g, c.online))));
 }
 
 async function send(body, done) {
@@ -163,7 +273,13 @@ function open(c) {
         button("Restart computer", () => confirm("Restart " + c.name + "?") && send({ id: c.id, do: "restart" }, "Restart queued.")),
         button("Check for agent update", () => send({ id: c.id, do: "update" }, "Queued.")),
         button("Remove", () => confirm("Remove " + c.name + " from the console?") && send({ id: c.id, do: "remove" }, "Removed.").then(() => location.hash = ""), "bad")),
+      el("div", { className: "row" },
+        button("Install updates", () => confirm("Check for and install updates on " + c.name + "? They may need to approve it on the computer.") && send({ id: c.id, do: "install_updates" }, "Queued.")),
+        button("Empty Trash and temp files", () => confirm("Empty the Trash and temporary files on " + c.name + "? Anything in the Trash will be gone for good.") && send({ id: c.id, do: "clean_disk" }, "Queued.")),
+        button("Clear stuck print jobs", () => confirm("Cancel all waiting print jobs on " + c.name + "?") && send({ id: c.id, do: "clear_print_jobs" }, "Queued.")),
+        button("Restart printing", () => confirm("Restart printing on " + c.name + "?") && send({ id: c.id, do: "restart_printing" }, "Queued."))),
       el("p", { id: "note" })),
+    scheduleSection(c),
     el("section", {}, el("h3", { textContent: "Terminal" }),
       el("div", { className: "row" }, button("Open shell", () => startTerminal(c.id)), button("Close", stopTerminal)),
       el("p", { id: "termnote", className: "dim", textContent: "You will be asked for your key passphrase." }),
@@ -192,6 +308,62 @@ function open(c) {
     el("section", {}, el("h3", { textContent: "Activity" }), el("div", { id: "log" })));
   status(c);
   showCommands();
+}
+
+// ---- schedules ----
+
+const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const SCHEDULE_ACTIONS = [["restart", "Restart computer"], ["install_updates", "Install updates"], ["clean_disk", "Empty Trash and temp files"], ["message", "Show a message"]];
+const hhmm = (h, m) => String(h).padStart(2, "0") + ":" + String(m).padStart(2, "0");
+
+function scheduleText(s) {
+  const known = SCHEDULE_ACTIONS.find(a => a[0] === s.do);
+  const when = (s.weekday === -1 ? "Every day" : WEEKDAYS[s.weekday]) + " at " + hhmm(s.hour, s.minute);
+  const text = s.do === "message" && s.text ? " (" + s.text + ")" : "";
+  const uptime = s.min_uptime_days > 0 ? ", only if running for at least " + s.min_uptime_days + " days" : "";
+  return when + ": " + (known ? known[1] : s.do) + text + uptime;
+}
+
+// One row per schedule, or a note when there are none.
+function scheduleRows(c) {
+  const items = list(c.schedules);
+  if (!items.length) return [el("p", { className: "dim", textContent: "No schedules yet." })];
+  return items.map(s => el("div", { className: "saved" },
+    el("span", { textContent: scheduleText(s) }),
+    button("Delete", () => confirm("Delete this schedule?") && scheduleRequest({ do: "delete", id: s.id }), "bad")));
+}
+
+// Rebuilds only the list, from the latest report, after an add or delete.
+function showSchedules() {
+  const box = $("schedules"), c = computers.find(x => x.id === shown);
+  if (box && c) box.replaceChildren(...scheduleRows(c));
+}
+
+async function scheduleRequest(body) {
+  const note = $("schednote");
+  try { await api("/api/schedule", body); note.className = "ok"; note.textContent = body.do === "add" ? "Scheduled." : "Deleted."; await load(); showSchedules(); }
+  catch (e) { note.className = "bad"; note.textContent = e.message; }
+}
+
+function scheduleSection(c) {
+  const action = el("select", {}, ...SCHEDULE_ACTIONS.map(([v, t]) => el("option", { value: v, textContent: t })));
+  const message = el("input", { type: "text", placeholder: "A message to show on their screen", maxLength: 500 });
+  const day = el("select", {}, el("option", { value: -1, textContent: "Every day" }), ...WEEKDAYS.map((d, i) => el("option", { value: i, textContent: d })));
+  const time = el("input", { type: "time", value: "08:00" });
+  const uptime = el("input", { type: "number", min: 0, placeholder: "Any" });
+  const add = () => {
+    if (!time.value) { $("schednote").className = "bad"; $("schednote").textContent = "Pick a time."; return; }
+    const [hour, minute] = time.value.split(":").map(Number);
+    const body = { do: "add", device: c.id, action: action.value, weekday: Number(day.value), hour, minute, min_uptime_days: Number(uptime.value) || 0 };
+    if (action.value === "message") body.text = message.value;
+    scheduleRequest(body);
+  };
+  return el("section", {}, el("h3", { textContent: "Schedule" }), el("div", { id: "schedules" }, ...scheduleRows(c)),
+    el("label", {}, "Action", action), el("label", {}, "Message (for Show a message)", message),
+    el("div", { className: "row" }, el("label", {}, "Day", day), el("label", {}, "Time", time)),
+    el("label", {}, "Only if running for at least (days, optional)", uptime),
+    el("div", { className: "row" }, button("Add schedule", add)),
+    el("p", { id: "schednote" }));
 }
 
 async function startTerminal(id) {
@@ -264,9 +436,7 @@ function render() {
   $("device").hidden = !c;
   if (c) { if (shown !== id) { stopTerminal(); shown = id; open(c); } else status(c); return; }
   stopTerminal(); shown = null; $("device").replaceChildren();
-  $("list").replaceChildren(...computers.map(c => el("a", { className: "card", href: "#" + c.id },
-    el("section", {}, el("h2", { textContent: c.name }), ...health(c),
-      el("p", { className: "dim", textContent: c.notes })))));
+  $("list").replaceChildren(...computers.map(homeCard));
 }
 
 async function load() {
@@ -281,5 +451,6 @@ async function load() {
   } catch { $("summary").textContent = "Cannot reach the server."; }
 }
 addEventListener("hashchange", render);
+$("signout").onclick = () => api("/api/logout", {}).finally(() => location.href = "/login");
 load();
 setInterval(load, 10000);

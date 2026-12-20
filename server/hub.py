@@ -7,13 +7,18 @@
   hub.py new-code          replace the enrollment code in those commands   (sudo)
   hub.py gear NAME LABEL HOST   have that computer ping a router, printer...  (sudo)
   hub.py password          set a new admin password                        (sudo)
+  hub.py totp [off]        turn on (or off) a sign-in code from an authenticator app  (sudo)
 """
 import base64, binascii, contextlib, fcntl, hashlib, hmac, json, os, re, secrets, shutil, signal, struct, subprocess, sys
-import tempfile, termios, threading, time
+import sqlite3, tempfile, termios, threading, time
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import auth
+import schedule
+from history import History
 from sftp import SFTP
 
 ETC = Path(os.environ.get("HELPHUB_ETC", "/etc/helpagent"))        # written only by root
@@ -31,6 +36,18 @@ WINDOWS_SCREEN = ("powershell -NoProfile -NonInteractive -Command "
                   "$m=New-Object IO.MemoryStream; $bmp.Save($m,[Drawing.Imaging.ImageFormat]::Png); "
                   "[Convert]::ToBase64String($m.ToArray())\"")
 RAW = "https://raw.githubusercontent.com/petelarper/HelpAgent/main/"
+FIXES = {"install_updates": "Install updates requested", "clean_disk": "Empty Trash and temp files requested",
+         "clear_print_jobs": "Clear print jobs requested", "restart_printing": "Restart printing requested"}
+sessions, lockout = auth.Sessions(), auth.Lockout()
+_history = None
+
+
+def history():
+    """Opened on first use, so admin commands run as root never create the database."""
+    global _history
+    if _history is None:
+        _history = History(STATE / "history.db")
+    return _history
 
 
 def digest(text):
@@ -165,7 +182,17 @@ def gear(name, label, host):
 def password():
     new = secrets.token_urlsafe(18)
     write(ETC / "admin", digest(new), 0o640)
-    print("Admin console sign-in:  user admin   password", new)
+    print("Admin console sign-in password:", new)
+
+
+def totp(arg=""):
+    if arg == "off":
+        (ETC / "totp").unlink(missing_ok=True)
+        return print("Sign-in codes are off. Restart the server: sudo systemctl restart helpagent")
+    secret = auth.new_secret()
+    write(ETC / "totp", secret, 0o640)
+    print("Add this to your authenticator app (or type the key by hand):\n  %s\n  key: %s\n"
+          "Sign-in now asks for its 6-digit code." % (auth.otpauth_uri(secret), secret))
 
 
 # ---- web ----
@@ -177,7 +204,7 @@ def computers():
     vm = setting("url").split("//")[-1]
     key = setting("key_path")
     identity = "-i %s " % key if re.fullmatch(r"[A-Za-z0-9~/._-]+", key) else ""
-    out = []
+    out, plans = [], schedules()
     for i, v in devices().items():
         r = read(STATE / (i + ".json"), {})
         user = str(r.get("user", ""))
@@ -189,6 +216,7 @@ def computers():
                     "shell": v.get("shell", True), "screen": v.get("screen", False),
                     "log": v.get("log", []), "ssh": ssh, "report": r,
                     "waiting": [c["do"] for c in v.get("pending", [])],
+                    "schedules": [p for p in plans if p["device"] == i],
                     "online": time.time() - r.get("checked", 0) < 180})
     return out
 
@@ -213,7 +241,7 @@ def change(body):
             v.update(name=name, notes=str(body.get("notes", ""))[:2000], gear=gear_list, shell=bool(body["shell"]),
                      screen=bool(body.get("screen", False)))
             note(v, "Settings saved")
-        elif do in ("message", "restart", "update"):
+        elif do in ("message", "restart", "update") or do in FIXES:
             command = {"do": do}
             if do == "message":
                 command["text"] = str(body.get("text", "")).strip()[:500]
@@ -222,19 +250,88 @@ def change(body):
             if len(v.get("pending", [])) >= 5:
                 raise ValueError("Several actions are already waiting for this computer.")
             v.setdefault("pending", []).append(command)
-            note(v, {"message": "Message: " + command.get("text", ""), "restart": "Restart requested",
-                     "update": "Update check requested"}[do])
+            note(v, dict(FIXES, message="Message: " + command.get("text", ""), restart="Restart requested",
+                         update="Update check requested")[do])
         elif do == "remove":
             del d[i]
             (STATE / (i + ".json")).unlink(missing_ok=True)
             (STATE / ("known_" + i)).unlink(missing_ok=True)
+            history().forget(i)
         else:
             raise ValueError("Unknown action.")
         save_devices(d)
+    if do == "remove":
+        with locked():
+            save_schedules([p for p in schedules() if p["device"] != i])
     if do == "remove" or (do == "save" and not v["shell"]):
         for t in list(terminals.values()):
             if t.device == i:
                 t.close()
+
+
+def schedules():
+    return read(STATE / "schedules.json", [])
+
+
+def save_schedules(plans):
+    write(STATE / "schedules.json", json.dumps(plans, indent=1), 0o600)
+
+
+def change_schedules(body):
+    with locked():
+        plans = schedules()
+        if body.get("do") == "delete":
+            plans = [p for p in plans if p["id"] != body.get("id")]
+        else:
+            if str(body.get("device")) not in devices():
+                raise ValueError("That computer is no longer here.")
+            plans.append(schedule.validate(body, plans))
+        save_schedules(plans)
+
+
+def queue(i, command, why):
+    """Add a button press to a computer's queue. Call inside locked()."""
+    d = devices()
+    v = d.get(i)
+    if not v or len(v.get("pending", [])) >= 5:
+        return
+    v.setdefault("pending", []).append(command)
+    note(v, why)
+    save_devices(d)
+
+
+def tick(now=None):
+    """Once a minute: fire due schedules, and mark silent computers offline in the history."""
+    now = time.time() if now is None else now
+    with locked():
+        plans = schedules()
+        uptime = {i: read(STATE / (i + ".json"), {}).get("uptime_days") for i in devices()}
+        fired = schedule.due(plans, time.localtime(now), {p["id"]: p.get("last_run") for p in plans if p.get("last_run")},
+                             {i: u for i, u in uptime.items() if isinstance(u, int)})
+        for p in fired:
+            command = {"do": p["do"]}
+            if p["do"] == "message":
+                command["text"] = p["text"]
+            queue(p["device"], command, "Scheduled: " + p["do"].replace("_", " "))
+            p["last_run"] = int(now)
+        if fired:
+            save_schedules(plans)
+    for i in devices():
+        if now - read(STATE / (i + ".json"), {}).get("checked", 0) >= 180:
+            history().mark_offline(i, now)
+
+
+def ticker():
+    pruned = 0
+    while True:
+        time.sleep(60 - time.time() % 60 + 1)  # just after each minute starts
+        try:
+            tick()
+            if time.time() - pruned > 86400:
+                history().prune()
+                pruned = time.time()
+        except Exception as e:  # keep the loop alive; the next minute tries again
+            print("tick failed:", e, file=sys.stderr)
 
 
 def saved_commands():
@@ -397,6 +494,8 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/xterm.js": ("xterm.js", "text/javascript"),
           "/addon-fit.js": ("addon-fit.js", "text/javascript"),
           "/xterm.css": ("xterm.css", "text/css")}
+PUBLIC = {"/login": ("login.html", "text/html; charset=utf-8"),
+          "/login.js": ("login.js", "text/javascript; charset=utf-8")}
 CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
 
 
@@ -425,14 +524,44 @@ class Handler(BaseHTTPRequestHandler):
                     return i, v
         return None, None
 
-    def admin(self):
-        kind, _, value = self.headers.get("Authorization", "").partition(" ")
+    def token(self):
+        cookie = SimpleCookie()
         try:
-            user, _, pw = base64.b64decode(value).decode().partition(":")
-            return kind == "Basic" and user == "admin" and hmac.compare_digest(
-                digest(pw), (ETC / "admin").read_text().strip())
-        except (ValueError, OSError):
-            return False
+            cookie.load(self.headers.get("Cookie", ""))
+        except Exception:  # a malformed cookie header
+            return ""
+        return cookie["ha_session"].value if "ha_session" in cookie else ""
+
+    def admin(self):
+        """Signed in through /login: a session cookie, never a password on every request."""
+        token = self.token()
+        return bool(token) and sessions.check(token)
+
+    def client(self):
+        """The visitor's address, as the HTTPS proxy in front of this server saw it."""
+        real = self.headers.get("X-Real-IP") or self.headers.get("X-Forwarded-For", "").split(",")[-1]
+        return real.strip() or self.client_address[0]
+
+    def login(self):
+        ip = self.client()
+        if self.headers.get("X-Help") != "1":
+            return self.reply(403, {"error": "forbidden"})
+        if lockout.blocked(ip):
+            return self.reply(429, {"error": "Too many tries. Wait 15 minutes and try again."})
+        try:
+            body = self.body()
+            pw, code = str(body.get("password", "")), str(body.get("code", "")).replace(" ", "")
+            ok = hmac.compare_digest(digest(pw), (ETC / "admin").read_text().strip())
+            secret = setting("totp")
+            ok = ok and (not secret or auth.totp_ok(secret, code))
+        except (ValueError, OSError, AttributeError):
+            ok = False
+        if not ok:
+            lockout.failed(ip)
+            return self.reply(401, {"error": "That password or code is not right."})
+        lockout.succeeded(ip)
+        self.reply(200, {}, extra=[("Set-Cookie", "ha_session=%s; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=43200"
+                                    % sessions.create())])
 
     def do_GET(self):
         url = urlsplit(self.path)
@@ -446,14 +575,24 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(409, {"error": "shell access is off"})
             return self.reply(200, {"port": v["port"], "key": v["key"], "host_key": setting("host_key"),
                                     "ssh_port": int(os.environ.get("HELPHUB_SSH_PORT", "22"))})
+        if url.path in PUBLIC:
+            name, kind = PUBLIC[url.path]
+            return self.reply(200, (HERE / name).read_bytes(), kind, [("Content-Security-Policy", CSP)])
         if not self.admin():
-            return self.reply(401, {"error": "sign in"}, extra=[("WWW-Authenticate", 'Basic realm="Help Agent"')])
+            if url.path == "/":
+                return self.reply(302, b"", "text/plain", [("Location", "/login")])
+            return self.reply(401, {"error": "Sign in again."})
         if url.path in STATIC:
             name, kind = STATIC[url.path]
             return self.reply(200, (HERE / name).read_bytes(), kind, [("Content-Security-Policy", CSP)])
         if url.path == "/api/all":
             return self.reply(200, {"computers": computers(), "install": install_commands(),
                                     "commands": saved_commands()})
+        if url.path == "/api/history" and self.headers.get("X-Help") == "1":
+            i = parse_qs(url.query).get("id", [""])[0]
+            if i not in devices():
+                return self.reply(404, {"error": "not found"})
+            return self.reply(200, {"series": history().series(i), "events": history().events(i)})
         if url.path == "/api/screen" and self.headers.get("X-Help") == "1":
             t = terminals.get(parse_qs(url.query).get("sid", [""])[0])
             if not t:
@@ -481,6 +620,12 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/commands":
                 change_commands(body)
                 return self.reply(200, {})
+            if path == "/api/schedule":
+                change_schedules(body)
+                return self.reply(200, {})
+            if path == "/api/logout":
+                sessions.drop(self.token())
+                return self.reply(200, {}, extra=[("Set-Cookie", "ha_session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0")])
             if path == "/api/files":
                 return self.reply(200, file_action(body))
             if path == "/api/files/download":
@@ -545,7 +690,9 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, AttributeError, TypeError):
                 return self.reply(400, {"error": "could not add this computer"})
             return self.reply(200, {"token": token, "admin_keys": setting("admin_keys")})
-        if self.path.startswith(("/api/device", "/api/term/", "/api/files", "/api/commands")):
+        if self.path == "/api/login":
+            return self.login()
+        if self.path.startswith(("/api/device", "/api/term/", "/api/files", "/api/commands", "/api/schedule", "/api/logout")):
             return self.console_post(self.path)
         i, v = self.device()
         if not i or self.path != "/api/report":
@@ -554,7 +701,11 @@ class Handler(BaseHTTPRequestHandler):
             r = self.body()
             r["checked"] = int(time.time())  # the server's clock, not the computer's
             write(STATE / (i + ".json"), json.dumps(r), 0o600)
-        except (ValueError, TypeError):
+            try:
+                history().record(i, r)
+            except sqlite3.Error as e:  # the report itself is saved; only the history missed it
+                print("history failed:", e, file=sys.stderr)
+        except (ValueError, TypeError, AttributeError):
             return self.reply(400, {"error": "bad report"})
         with locked():
             d = devices()
@@ -573,10 +724,11 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     commands = {"commands": commands_, "new-code": new_code, "remove": remove, "gear": gear,
-                "password": password, "keys": keys}
+                "password": password, "keys": keys, "totp": totp}
     if sys.argv[1:2] == ["serve"]:
         sweep_orphans()
         threading.Thread(target=reap, daemon=True).start()
+        threading.Thread(target=ticker, daemon=True).start()
         ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
     elif len(sys.argv) > 1 and sys.argv[1] in commands:
         commands[sys.argv[1]](*sys.argv[2:])
