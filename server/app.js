@@ -1,9 +1,48 @@
-// Everything a computer reports is shown as text, never as HTML.
+if (localStorage.getItem("ha_theme")) document.documentElement.dataset.theme = localStorage.getItem("ha_theme");
+// Help Agent console. Everything a computer reports is shown as text, never as HTML.
+// The only innerHTML below is the built-in icon table, which holds constants.
 const $ = id => document.getElementById(id);
-const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const el = (tag, { dataset, ...props } = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); Object.assign(e.dataset, dataset); e.append(...kids.flat().filter(k => k !== undefined && k !== null && k !== false)); return e; };
+const list = v => Array.isArray(v) ? v : [];
 const onOff = v => v === undefined ? undefined : v ? "On" : "Off";
 const ago = t => { const m = Math.round((Date.now() / 1000 - t) / 60); return m < 2 ? "just now" : m < 120 ? m + " minutes ago" : m < 2880 ? Math.round(m / 60) + " hours ago" : Math.round(m / 1440) + " days ago"; };
-let computers = [], commands = [], shown = null, terminal = null, folder = null, screenTimer = null;
+const size = n => n === undefined ? "" : n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : (n / 1048576).toFixed(1) + " MB";
+const join = (dir, name) => dir.replace(/\/$/, "") + "/" + name;
+
+let computers = [], commands = [], current = localStorage.getItem("ha_device") || "", terminal = null, folder = null, screenTimer = null, view = null;
+
+// ---- icons ----
+const ICONS = {
+  home: "M3 11l9-8 9 8v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z",
+  devices: "M4 5h16v11H4z M2 20h20",
+  gear: "M5 12a10 10 0 0 1 14 0 M8.5 15.5a5 5 0 0 1 7 0 M12 19h.01",
+  terminal: "M4 17l6-6-6-6 M12 19h8",
+  folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+  file: "M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z M14 3v6h6",
+  bolt: "M13 2L4 14h7l-1 8 9-12h-7z",
+  clock: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z M12 7v5l3 2",
+  chart: "M3 3v18h18 M7 14l4-4 3 3 5-6",
+  settings: "M4 6h10 M18 6h2 M4 12h4 M12 12h8 M4 18h12 M20 18h0 M16 4v4 M8 10v4 M18 16v4",
+  moon: "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z",
+  out: "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4 M16 17l5-5-5-5 M21 12H9",
+  menu: "M4 6h16 M4 12h16 M4 18h16",
+  plus: "M12 5v14 M5 12h14",
+  shield: "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z M9 12l2 2 4-4",
+  back: "M15 18l-6-6 6-6",
+  up: "M12 19V5 M5 12l7-7 7 7",
+  down: "M12 3v12 M7 10l5 5 5-5 M5 21h14",
+  upload: "M12 15V3 M7 8l5-5 5 5 M5 21h14",
+  trash: "M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13",
+  edit: "M4 20h4L19 9l-4-4L4 16z",
+  play: "M6 4l14 8-14 8z",
+  screen: "M3 4h18v12H3z M8 20h8 M12 16v4",
+  refresh: "M20 11a8 8 0 1 0-2.3 5.7 M20 4v7h-7",
+  printer: "M6 9V3h12v6 M6 18H4v-7h16v7h-2 M7 14h10v7H7z",
+  msg: "M4 5h16v11H9l-5 4z",
+  power: "M12 3v9 M6.3 7a8 8 0 1 0 11.4 0",
+  check: "M5 12l5 5 9-10",
+};
+const icon = name => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("fill", "none"); s.setAttribute("stroke", "currentColor"); s.setAttribute("stroke-width", "1.9"); s.setAttribute("stroke-linecap", "round"); s.setAttribute("stroke-linejoin", "round"); s.setAttribute("aria-hidden", "true"); s.innerHTML = `<path d="${ICONS[name]}"/>`; return s; };
 
 async function api(path, body) {
   const r = await fetch(path, { method: body ? "POST" : "GET", headers: { "X-Help": "1" }, body: body && JSON.stringify(body) });
@@ -13,369 +52,251 @@ async function api(path, body) {
   return data;
 }
 
-const list = v => Array.isArray(v) ? v : [];
-function health(c) {
+// ---- small UI helpers ----
+const btn = (label, onclick, cls = "", ic) => el("button", { className: "btn " + cls, onclick, type: "button" }, ic && icon(ic), label);
+
+function toast(text, bad) {
+  const t = el("div", { className: "toast" + (bad ? " bad" : ""), textContent: text, role: bad ? "alert" : "status" });
+  $("toasts").append(t);
+  setTimeout(() => { t.style.transition = "opacity .3s"; t.style.opacity = 0; setTimeout(() => t.remove(), 300); }, bad ? 6000 : 3000);
+}
+
+// A styled replacement for confirm() and prompt().
+function ask(title, text, { ok = "OK", danger = false, input } = {}) {
+  return new Promise(resolve => {
+    const field = input !== undefined ? el("input", { type: "text", value: input }) : null;
+    const dlg = el("dialog", {}, el("h2", { textContent: title }), text ? el("p", { textContent: text }) : "", field && el("div", { style: "margin-top:12px" }, field),
+      el("div", { className: "row" }, btn("Cancel", () => dlg.close("cancel")), btn(ok, () => dlg.close("ok"), danger ? "danger" : "primary")));
+    dlg.onclose = () => { const v = dlg.returnValue === "ok" ? (field ? field.value : true) : (field ? null : false); dlg.remove(); resolve(v); };
+    dlg.onkeydown = e => { if (e.key === "Enter" && field) { e.preventDefault(); dlg.close("ok"); } };
+    document.body.append(dlg); dlg.showModal(); (field || dlg.querySelector(".primary, .danger")).focus();
+  });
+}
+
+const empty = (ic, text) => el("div", { className: "empty" }, icon(ic), el("div", { textContent: text }));
+const field = (label, input) => el("label", { className: "field" }, el("span", { textContent: label }), input);
+const card = (title, ...kids) => el("section", { className: "card" }, title && el("h3", { textContent: title }), ...kids);
+const pageHead = (title, sub, ...tools) => el("div", { className: "head" }, el("div", {}, el("h1", { textContent: title }), sub && el("p", { textContent: sub })), el("div", { className: "tools" }, ...tools));
+const dev = id => computers.find(c => c.id === id);
+const goto = hash => { location.hash = hash; };
+
+// ---- device status ----
+function problemsOf(c) {
+  if (!c.online) return [];
+  const r = c.report, out = list(r.problems).slice();
+  if (r.internet === false) out.push("No internet connection.");
+  for (const g of list(r.gear)) if (!g.online) out.push(g.name + " is not answering.");
+  return out;
+}
+const stateOf = c => !c.online ? "off" : problemsOf(c).length ? "bad" : "ok";
+const stateText = c => ({ off: "Offline", bad: "Needs attention", ok: "Healthy" })[stateOf(c)];
+const pill = c => el("span", { className: "pill " + stateOf(c), textContent: stateText(c) });
+const lastSeen = c => c.report.checked ? "Last seen " + ago(c.report.checked) : "Never seen yet";
+
+function headline(c) {
+  const r = c.report;
+  if (!c.online) return r.checked ? "Offline since " + new Date(r.checked * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "Waiting for the first report.";
+  const p = problemsOf(c);
+  return p.length ? p[0] + (p.length > 1 ? "  (+" + (p.length - 1) + " more)" : "") : "Everything looks fine.";
+}
+
+function meter(label, pct, text, invert) {
+  const v = Math.max(0, Math.min(100, pct)), level = invert ? (v < 15 ? "bad" : v < 30 ? "warn" : "") : (v > 90 ? "bad" : v > 75 ? "warn" : "");
+  const fill = el("i", { className: level });
+  requestAnimationFrame(() => requestAnimationFrame(() => fill.style.width = v + "%"));
+  return el("div", { className: "meter" }, el("div", { className: "top2" }, el("span", { textContent: label }), el("b", { textContent: text })), el("div", { className: "bar" }, fill));
+}
+
+function meters(c) {
   const r = c.report, out = [];
-  if (!c.online) return [el("p", { className: "bad", textContent: r.checked ? "Offline. Last seen " + ago(r.checked) + "." : "Offline. Never seen yet." })];
-  for (const p of list(r.problems)) out.push(el("p", { className: "bad", textContent: p }));
-  for (const g of list(r.gear)) out.push(el("p", { className: g.online ? "ok" : "bad", textContent: g.name + ": " + (g.online ? "connected" : "not answering") }));
-  if (!list(r.problems).length && list(r.gear).every(g => g.online)) out.unshift(el("p", { className: "ok", textContent: "Everything looks fine." }));
+  if (!c.online) return out;
+  if (r.disk_total_gb) { const used = 100 - Math.round(100 * r.disk_free_gb / r.disk_total_gb); out.push(meter("Disk", used, r.disk_free_gb + " GB free")); }
+  if (typeof r.mem_used_pct === "number") out.push(meter("Memory", r.mem_used_pct, r.mem_used_pct + "%"));
+  if (typeof r.cpu_load === "number") out.push(meter("CPU", r.cpu_load, r.cpu_load + "%"));
+  if (typeof r.battery === "number") out.push(meter("Battery", r.battery, r.battery + "%", true));
   return out;
 }
 
-function details(c) {
-  const r = c.report, dl = el("dl");
-  const rows = [["System", r.os], ["User", r.user], ["Storage", r.disk_total_gb && r.disk_free_gb + " GB free of " + r.disk_total_gb + " GB"],
-    ["Battery", r.battery === undefined ? undefined : r.battery + "%" + (r.power ? ", " + r.power : "")], ["Updates waiting", r.updates],
-    ["Virus protection", onOff(r.antivirus)], ["Firewall", onOff(r.firewall)], ["Disk encryption", onOff(r.encrypted)],
-    ["Days since restart", r.uptime_days], ["Printers", list(r.printers).map(p => p.name).join(", ") || undefined],
-    ["Agent version", r.version], ["Shell from your computer", c.ssh ? el("code", { textContent: c.ssh }) : undefined]];
-  for (const [k, v] of rows) if (v !== undefined && v !== "") dl.append(el("dt", { textContent: k }), el("dd", {}, v));
-  return dl;
+const gearChip = (g, online) => el("span", { className: "chip " + (!online ? "" : g.online ? "ok" : "bad") }, el("i"), g.name);
+
+function deviceCard(c) {
+  const r = c.report, s = stateOf(c);
+  const a = el("a", { className: "card dev " + s, href: "#/devices/" + c.id },
+    el("div", { className: "t" }, el("div", { className: "avatar" }, icon("devices")),
+      el("div", { className: "grow" }, el("h2", { textContent: c.name }), el("div", { className: "dim small", textContent: [r.os, r.user].filter(Boolean).join(" · ") || "No report yet" }), el("div", { style: "margin-top:8px" }, pill(c)))),
+    el("div", { className: "msg " + (s === "bad" ? "bad" : s === "ok" ? "ok" : "dim"), textContent: headline(c) }),
+    el("div", { className: "meters" }, ...meters(c)),
+    el("div", { className: "chips" }, ...list(r.gear).map(g => gearChip(g, c.online)), el("span", { className: "faint small", textContent: lastSeen(c) })));
+  return a;
 }
 
-const button = (textContent, onclick, className = "") => el("button", { textContent, onclick, className });
-
-function showCommands() {
-  if (!$("saved")) return;
-  $("saved").replaceChildren(...commands.map(c => el("div", { className: "saved" },
-    el("div", {}, el("strong", { textContent: c.name }), el("pre", { textContent: c.command })),
-    button("Run", () => runCommand(c)),
-    button("Delete", () => confirm("Delete the saved command " + c.name + "?") && saveCommand({ do: "delete", id: c.id }), "bad"))));
-}
-
-async function saveCommand(body) {
-  try { await api("/api/commands", body); $("cmdnote").textContent = ""; await load(); return true; }
-  catch (e) { $("cmdnote").textContent = e.message; return false; }
-}
-
-// Saved commands are typed into your open shell, so you see them and their output.
-function runCommand(c) {
-  if (!terminal || !terminal.sid) { $("cmdnote").textContent = "Open a shell first."; return; }
-  if (!confirm("Run this in the open shell?\n\n" + c.command)) return;
-  $("cmdnote").textContent = "";
-  terminal.send(c.command.replace(/\r?\n/g, "\r") + "\r");
-  terminal.term.focus();
-}
-
-// ---- files ----
-
-const join = (dir, name) => dir.replace(/\/$/, "") + "/" + name;
-const size = n => n === undefined ? "" : n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : (n / 1048576).toFixed(1) + " MB";
-
-async function fileRequest(url, options) {
-  const r = await fetch(url, { method: "POST", ...options, headers: { "X-Help": "1" } });
-  if (!r.ok) throw new Error((await r.json()).error || "Request failed");
-  return r;
-}
-
-async function files(body) {
-  if (!terminal || !terminal.sid) throw new Error("Open a shell and enter your passphrase first.");
-  return (await fileRequest("/api/files", { body: JSON.stringify({ sid: terminal.sid, ...body }) })).json();
-}
-
-async function attempt(work) {
-  const note = $("filenote");
-  note.textContent = "Working…";
-  try { await work(); note.textContent = ""; }
-  catch (e) { note.textContent = e.message; }
-}
-
-const browse = path => attempt(async () => { folder = await files({ do: "list", path }); showFiles(); });
-const change = body => attempt(async () => { await files(body); folder = await files({ do: "list", path: folder.path }); showFiles(); });
-
-function download(path, name) {
-  attempt(async () => {
-    const r = await fileRequest("/api/files/download", { body: JSON.stringify({ sid: terminal && terminal.sid, path }) });
-    const url = URL.createObjectURL(await r.blob());
-    el("a", { href: url, download: name }).click();
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
-  });
-}
-
-function upload(input) {
-  const file = input.files[0];
-  input.value = "";
-  if (!file || !folder || !terminal) return;
-  if (folder.files.some(f => f.name === file.name) && !confirm("Replace " + file.name + "?")) return;
-  attempt(async () => {
-    const q = new URLSearchParams({ sid: terminal.sid, path: join(folder.path, file.name) });
-    await fileRequest("/api/files/upload?" + q, { body: file });
-    folder = await files({ do: "list", path: folder.path });
-    showFiles();
-  });
-}
-
-function showFiles() {
-  $("path").value = folder.path;
-  $("files").replaceChildren(...folder.files.map(f => {
-    const path = join(folder.path, f.name);
-    const name = f.dir
-      ? el("a", { href: "", textContent: f.name + "/", onclick: e => { e.preventDefault(); browse(path); } })
-      : el("span", { textContent: f.name });
-    return el("div", { className: "file" }, name, el("span", { className: "dim", textContent: f.dir ? "" : size(f.size) }),
-      f.dir ? "" : button("Download", () => download(path, f.name)),
-      button("Rename", () => { const to = prompt("New name", f.name); if (to && to !== f.name) change({ do: "rename", path, to: join(folder.path, to) }); }),
-      button("Delete", () => confirm("Delete " + path + "? This cannot be undone.") && change({ do: f.dir ? "rmdir" : "delete", path }), "bad"));
-  }));
-}
-
-const SVG_NS = "http://www.w3.org/2000/svg";
-const signal = s => s < 0 ? s + " dBm" : s + "%";
-const backupWhen = d => d === 0 ? "Today" : d === 1 ? "Yesterday" : d + " days ago";
-
-// Extra rows for the device page's details list (memory, CPU, Wi-Fi, backup, battery health, internet).
-function moreRows(r) {
-  const rows = [["Memory", typeof r.mem_used_pct === "number" ? r.mem_used_pct + "% in use" : undefined],
-    ["CPU", typeof r.cpu_load === "number" ? r.cpu_load + "% busy" : undefined],
-    ["Wi-Fi", r.wifi ? r.wifi + (typeof r.wifi_signal === "number" ? ", " + signal(r.wifi_signal) : "") : undefined],
-    ["Last backup", typeof r.last_backup_days === "number" ? backupWhen(r.last_backup_days) : undefined],
-    ["Battery health", typeof r.battery_health === "number" ? r.battery_health + "%" : r.battery_health || undefined],
-    ["Internet", r.internet === undefined ? undefined : r.internet ? "Connected" : "No connection"]];
-  return rows.filter(([, v]) => v !== undefined && v !== "").flatMap(([k, v]) => [el("dt", { textContent: k }), el("dd", { textContent: v })]);
-}
-
-// A small line chart drawn as inline SVG. points are [time, value], oldest first.
-function spark(points, label) {
-  const ts = points.map(p => p[0]), vs = points.map(p => p[1]);
-  const t0 = Math.min(...ts), t1 = Math.max(...ts), v0 = Math.min(...vs), v1 = Math.max(...vs);
-  const xy = ([t, v]) => {
-    const x = t1 > t0 ? (t - t0) / (t1 - t0) : 0.5, y = v1 > v0 ? (v - v0) / (v1 - v0) : 0.5;
-    return (2 + x * 296).toFixed(1) + "," + (58 - y * 56).toFixed(1);
+// ---- Overview ----
+function overviewPage() {
+  const stats = el("div", { className: "stats" }), grid = el("div", { className: "grid" }), attention = el("div"), add = addCard();
+  const root = el("div", { className: "page" }, pageHead("Overview", "Everything at a glance.", btn("Add a computer", () => add.scrollIntoView({ behavior: "smooth" }), "primary", "plus")), stats, attention, grid, add);
+  const update = () => {
+    const on = computers.filter(c => c.online), bad = computers.filter(c => stateOf(c) === "bad");
+    const gears = computers.flatMap(c => list(c.report.gear).map(g => ({ g, c }))), down = gears.filter(x => x.c.online && !x.g.online);
+    const low = gears.flatMap(x => list(x.g.supplies)).filter(s => typeof s.level === "number" && s.level >= 0 && s.level < 15);
+    const tile = (n, l, cls = "") => el("div", { className: "stat " + cls }, el("div", { className: "n", textContent: n }), el("div", { className: "l", textContent: l }));
+    stats.replaceChildren(tile(on.length + " / " + computers.length, "Computers online", on.length === computers.length ? "ok" : ""),
+      tile(bad.length, "Need attention", bad.length ? "bad" : "ok"), tile(down.length, "Gear not answering", down.length ? "bad" : "ok"), tile(low.length, "Low on ink", low.length ? "warn" : "ok"));
+    const items = computers.flatMap(c => problemsOf(c).map(p => ({ c, p })));
+    attention.replaceChildren(items.length ? card("Needs attention", el("div", { className: "list" }, ...items.slice(0, 8).map(({ c, p }) =>
+      el("a", { href: "#/devices/" + c.id, style: "text-decoration:none;color:inherit" }, el("span", { className: "pill bad", textContent: c.name }), el("span", { className: "grow", textContent: p }), el("span", { className: "faint hide-s", textContent: "Open" }))))) : "");
+    attention.firstChild && (attention.firstChild.style.marginBottom = "16px");
+    grid.replaceChildren(...(computers.length ? computers.map(deviceCard) : [el("div", { className: "card" }, empty("devices", "No computers yet. Use the install commands below to add one."))]));
   };
-  const svg = document.createElementNS(SVG_NS, "svg"), line = document.createElementNS(SVG_NS, "polyline");
-  svg.setAttribute("viewBox", "0 0 300 60");
-  svg.setAttribute("preserveAspectRatio", "none");
-  svg.setAttribute("class", "spark");
-  svg.setAttribute("role", "img");
-  svg.setAttribute("aria-label", label);
-  line.setAttribute("points", points.map(xy).join(" "));
-  svg.append(line);
-  return svg;
+  update();
+  return { root, update };
 }
 
-// The 30-day history for the device page: one fetch at most every 60 s.
-let hist = null, histAt = 0, histBusy = false;
-function refreshHistory(c) {
-  if (histBusy || (hist && hist.id === c.id && Date.now() - histAt < 60000)) return;
-  const id = c.id;
-  histBusy = true;
-  api("/api/history?id=" + encodeURIComponent(id))
-    .then(d => { hist = { id, ...d }; }, () => { hist = { id, error: true }; })
-    .finally(() => {
-      histBusy = false; histAt = Date.now();
-      const cur = computers.find(x => x.id === id);
-      if (shown === id && cur) status(cur);
-    });
+let installCmds = {};
+function addCard() {
+  const row = (label, key) => el("div", { className: "field" }, el("span", { textContent: label }), el("code", { id: "i_" + key }));
+  const c = card("Add a computer", row("Mac, in Terminal", "mac"), row("Windows, in PowerShell as administrator", "win"), row("Windows, in Command Prompt as administrator", "cmd"));
+  c.id = "add"; c.style.marginTop = "16px"; c.append(el("div", { className: "row", style: "margin-top:12px" }, btn("Copy Mac command", () => copy(installCmds.mac), "sm"), btn("Copy PowerShell command", () => copy(installCmds.windows), "sm")));
+  return c;
+}
+async function copy(text) { try { await navigator.clipboard.writeText(text); toast("Copied."); } catch { toast("Select the command and copy it.", true); } }
+function fillInstall(d) {
+  installCmds = d.install || {};
+  for (const [k, v] of [["mac", installCmds.mac], ["win", installCmds.windows], ["cmd", installCmds.cmd]]) if ($("i_" + k)) $("i_" + k).textContent = v || "";
 }
 
-function historyBox(h) {
-  const box = el("div", { className: "history" }, el("h3", { textContent: "Last 30 days" }));
-  if (!h) return box.append(el("p", { className: "dim", textContent: "Loading history…" })), box;
-  if (h.error) return box.append(el("p", { className: "dim", textContent: "History is not available right now." })), box;
-  const series = list(h.series);
-  const chart = (key, label, unit) => {
-    const pts = series.filter(s => typeof s[key] === "number").map(s => [s.t, s[key]]);
-    if (!pts.length) return el("p", { className: "dim", textContent: label + ": no readings yet." });
-    const last = pts[pts.length - 1][1];
-    return el("div", { className: "chart" }, el("p", { textContent: label + ": " + last + unit + " now" }),
-      pts.length > 1 ? spark(pts, label) : el("p", { className: "dim", textContent: "Not enough readings for a chart yet." }));
-  };
-  const events = list(h.events).slice(0, 30).map(e => el("p", { className: e.cleared_at ? "dim" : "bad",
-    textContent: "Started " + ago(e.at) + (e.cleared_at ? ", cleared " + ago(e.cleared_at) : "") + ": " + e.text }));
-  box.append(chart("disk_free_gb", "Disk free", " GB"), chart("battery", "Battery", "%"), el("h3", { textContent: "History" }),
-    ...(events.length ? events : [el("p", { className: "dim", textContent: "No problems recorded." })]));
-  return box;
+// ---- Devices ----
+function devicesPage() {
+  const grid = el("div", { className: "grid" });
+  const root = el("div", { className: "page" }, pageHead("Devices", "Every computer you look after."), grid);
+  const update = () => grid.replaceChildren(...(computers.length ? computers.map(deviceCard) : [el("div", { className: "card" }, empty("devices", "No computers yet."))]));
+  update();
+  return { root, update };
 }
 
-function status(c) {
-  const box = $("status"), dl = details(c);
-  dl.append(...moreRows(c.report));
-  box.replaceChildren(el("h2", { textContent: c.name }), ...health(c), dl);
-  if (c.waiting.length) box.append(el("p", { className: "dim", textContent: "Waiting for the computer: " + c.waiting.join(", ") }));
-  box.append(historyBox(hist && hist.id === c.id ? hist : null));
-  refreshHistory(c);
-  $("log").replaceChildren(...c.log.map(e => el("p", { className: "dim", textContent: ago(e.at) + ": " + e.text })));
-}
-
-// Home page: one card per computer, with its gear cards underneath.
-function firstLine(c) {
+function detailRows(c) {
   const r = c.report;
-  if (!c.online) return "Offline.";
-  if (list(r.problems).length) return r.problems[0];
-  if (r.internet === false) return "This computer has no internet connection.";
-  const g = list(r.gear).find(g => !g.online);
-  return g ? g.name + " is not answering." : "Everything looks fine.";
+  const rows = [["System", r.os], ["User", r.user], ["Storage", r.disk_total_gb && r.disk_free_gb + " GB free of " + r.disk_total_gb + " GB"],
+    ["Memory", typeof r.mem_used_pct === "number" ? r.mem_used_pct + "% in use" : undefined], ["CPU", typeof r.cpu_load === "number" ? r.cpu_load + "% busy" : undefined],
+    ["Battery", r.battery === undefined ? undefined : r.battery + "%" + (r.power ? ", " + r.power : "")],
+    ["Battery health", typeof r.battery_health === "number" ? r.battery_health + "%" : r.battery_health || undefined],
+    ["Wi-Fi", r.wifi ? r.wifi + (typeof r.wifi_signal === "number" ? ", " + (r.wifi_signal < 0 ? r.wifi_signal + " dBm" : r.wifi_signal + "%") : "") : undefined],
+    ["Internet", r.internet === undefined ? undefined : r.internet ? "Connected" : "No connection"],
+    ["Updates waiting", r.updates], ["Virus protection", onOff(r.antivirus)], ["Firewall", onOff(r.firewall)], ["Disk encryption", onOff(r.encrypted)],
+    ["Last backup", typeof r.last_backup_days === "number" ? (r.last_backup_days === 0 ? "Today" : r.last_backup_days === 1 ? "Yesterday" : r.last_backup_days + " days ago") : undefined],
+    ["Days since restart", r.uptime_days], ["Printers", list(r.printers).map(p => p.name).join(", ") || undefined], ["Agent version", r.version],
+    ["Shell from your computer", c.ssh ? el("code", { textContent: c.ssh }) : undefined]];
+  return rows.filter(([, v]) => v !== undefined && v !== "").flatMap(([k, v]) => [el("dt", { textContent: k }), el("dd", {}, v)]);
 }
 
 function inkRow(s) {
   const known = typeof s.level === "number" && s.level >= 0, pct = known ? Math.min(100, s.level) : 0;
-  const fill = el("span", { className: pct < 15 ? "low" : "" });
-  fill.style.width = pct + "%";
-  return el("div", { className: "ink" }, el("span", { textContent: s.name }),
-    known ? el("div", { className: "bar" }, fill) : el("span", { className: "dim", textContent: "level unknown" }),
-    el("span", { textContent: known ? pct + "%" : "" }));
-}
-
-function gearCard(g, online) {
-  const state = !online ? "not checked" : !g.online ? "not answering" : g.state === "stopped" ? "stopped" : "connected";
-  const cls = !online ? "dim" : g.online ? "ok" : "bad";
-  return el("div", { className: "gear" }, el("div", {}, el("strong", { textContent: g.name }), " ", el("span", { className: cls, textContent: state })),
-    ...list(g.supplies).map(inkRow));
-}
-
-function homeCard(c) {
-  const r = c.report, bad = c.online && (list(r.problems).length || r.internet === false || list(r.gear).some(g => !g.online));
-  const dot = !c.online ? "off" : bad ? "bad" : "ok", cls = !c.online ? "dim" : bad ? "bad" : "ok";
-  return el("a", { className: "card", href: "#" + c.id },
-    el("section", {},
-      el("h2", {}, el("span", { className: "dot " + dot }), c.name),
-      el("p", { className: cls, textContent: firstLine(c) }),
-      el("p", { className: "dim", textContent: r.checked ? "Last seen " + ago(r.checked) : "Never seen yet." }),
-      el("p", { className: "dim", textContent: c.notes }),
-      ...list(r.gear).map(g => gearCard(g, c.online))));
+  return el("div", { style: "margin-top:8px" }, known ? meter(s.name, pct, pct + "%", true) : el("div", { className: "dim small", textContent: s.name + ": level unknown" }));
 }
 
 async function send(body, done) {
-  const note = $("note");
-  try { await api("/api/device", body); note.className = "ok"; note.textContent = done; await load(); }
-  catch (e) { note.className = "bad"; note.textContent = e.message; }
+  try { await api("/api/device", body); toast(done); await load(); return true; } catch (e) { toast(e.message, true); return false; }
 }
 
-// The settings page is built once, so refreshing never overwrites what you are typing.
-function open(c) {
-  const name = el("input", { type: "text", value: c.name }), notes = el("textarea", { rows: 3, value: c.notes });
-  const shell = el("input", { type: "checkbox", checked: c.shell });
-  const screenOn = el("input", { type: "checkbox", checked: c.screen }), gear = el("div");
-  const addGear = (g = { name: "", host: "" }) => {
-    const row = el("div", { className: "row" }, el("input", { type: "text", value: g.name, placeholder: "Router" }), el("input", { type: "text", value: g.host, placeholder: "192.168.1.1" }));
-    row.append(el("button", { textContent: "Delete", onclick: () => row.remove() }));
-    gear.append(row);
+function deviceDetailPage(id) {
+  const c0 = dev(id);
+  if (!c0) return { root: el("div", { className: "page" }, el("a", { className: "crumb", href: "#/devices" }, icon("back"), "All devices"), card("", empty("devices", "That computer is not in the console anymore."))) };
+  current = id; localStorage.setItem("ha_device", id);
+  const head = el("div", { className: "card" }), body = el("div", { className: "cols", style: "margin-top:16px" }), message = el("input", { type: "text", placeholder: "A message to show on their screen", maxLength: 500 });
+  const root = el("div", { className: "page" }, el("a", { className: "crumb", href: "#/devices" }, icon("back"), "All devices"), head, body);
+  const fix = (label, ic, action, ask_, cls) => btn(label, async () => { if (await ask(label + "?", ask_, { ok: "Yes, do it", danger: cls === "danger" })) send({ id, do: action }, "Queued for " + dev(id).name + "."); }, "", ic);
+  const sendMsg = async () => { if (await send({ id, do: "message", text: message.value }, "Message queued.")) message.value = ""; };
+  const actions = card("Quick fixes", el("div", { className: "row" }, el("div", { className: "grow", style: "min-width:200px" }, message), btn("Send message", sendMsg, "primary", "msg")),
+    el("div", { className: "row", style: "margin-top:12px" },
+      fix("Install updates", "down", "install_updates", "Check for and install updates. They may need to approve it on the computer."),
+      fix("Empty Trash and temp files", "trash", "clean_disk", "The Trash and temporary files will be emptied for good."),
+      fix("Clear stuck print jobs", "printer", "clear_print_jobs", "All waiting print jobs will be cancelled."),
+      fix("Restart printing", "printer", "restart_printing", "Printing will be restarted on the computer."),
+      fix("Check for agent update", "refresh", "update", "Ask the agent to look for a newer version."),
+      fix("Restart computer", "power", "restart", "The computer will restart.", "danger")));
+  const update = () => {
+    const c = dev(id); if (!c) return goto("#/devices");
+    const r = c.report, s = stateOf(c);
+    head.replaceChildren(el("div", { className: "row", style: "gap:16px;align-items:flex-start" },
+      el("div", { className: "avatar", style: "width:56px;height:56px;--c:var(--" + (s === "bad" ? "bad" : s === "ok" ? "ok" : "off") + ")" }, icon("devices")),
+      el("div", { className: "grow" }, el("div", { className: "row" }, el("h1", { textContent: c.name }), pill(c)),
+        el("div", { className: "dim", textContent: [r.os, r.user && "signed in as " + r.user, lastSeen(c)].filter(Boolean).join(" · ") }),
+        c.notes ? el("div", { className: "dim small", textContent: c.notes, style: "margin-top:4px" }) : ""),
+      el("div", { className: "row tight" }, btn("Terminal", () => goto("#/terminal"), "", "terminal"), btn("Files", () => goto("#/files"), "", "folder"), btn("History", () => goto("#/history"), "", "chart"), btn("Settings", () => goto("#/settings"), "", "settings"))),
+      el("div", { className: "meters", style: "margin-top:18px" }, ...meters(c)));
+    const probs = problemsOf(c);
+    const health = card("Health", !c.online ? el("p", { className: "bad", textContent: headline(c) }) : probs.length ? probs.map(p => el("p", { className: "bad", textContent: p })) : el("p", { className: "ok", textContent: "Everything looks fine." }),
+      list(r.gear).length ? el("div", { style: "margin-top:12px" }, ...list(r.gear).map(g => el("div", { style: "margin-top:12px" },
+        el("div", { className: "row" }, el("strong", { textContent: g.name }), el("span", { className: "chip " + (!c.online ? "" : g.online ? "ok" : "bad") }, el("i"), !c.online ? "not checked" : !g.online ? "not answering" : g.state === "stopped" ? "stopped" : "connected")),
+        ...list(g.supplies).map(inkRow)))) : "",
+      c.waiting.length ? el("p", { className: "dim small", textContent: "Waiting for the computer: " + c.waiting.join(", ") }) : "");
+    const left = el("div", { className: "stack" }, health, card("Details", el("dl", { className: "kv" }, ...detailRows(c))));
+    const right = el("div", { className: "stack" }, actions, card("Activity", el("div", { className: "log" }, ...(c.log.length ? c.log.map(e => el("p", {}, el("time", { textContent: ago(e.at) }), e.text)) : [el("p", { className: "dim", textContent: "Nothing yet." })]))));
+    body.replaceChildren(left, right);
   };
-  c.gear.forEach(addGear);
-  const save = () => send({ id: c.id, do: "save", name: name.value, notes: notes.value, shell: shell.checked, screen: screenOn.checked,
-    gear: [...gear.children].map(r => { const [n, h] = r.querySelectorAll("input"); return { name: n.value, host: h.value }; }).filter(g => g.name || g.host) }, "Saved.");
-  const message = el("input", { type: "text", placeholder: "A message to show on their screen", maxLength: 500 });
-  const cmdName = el("input", { type: "text", placeholder: "Name, such as Disk usage", maxLength: 60 });
-  const cmdText = el("textarea", { rows: 2, placeholder: "Command, such as df -h", maxLength: 4000, spellcheck: false });
-  const path = el("input", { type: "text", id: "path", placeholder: "Folder" });
-  path.onkeydown = e => e.key === "Enter" && browse(path.value);
-  const chooser = el("input", { type: "file", hidden: true });
-  chooser.onchange = () => upload(chooser);
-  folder = null;
-
-  $("device").replaceChildren(
-    el("p", {}, el("a", { href: "#", textContent: "← All computers" })),
-    el("section", { id: "status" }),
-    el("section", {}, el("h3", { textContent: "Controls" }),
-      el("div", { className: "row" }, message, button("Send", () => send({ id: c.id, do: "message", text: message.value }, "Message queued.").then(() => message.value = ""))),
-      el("div", { className: "row" },
-        button("Restart computer", () => confirm("Restart " + c.name + "?") && send({ id: c.id, do: "restart" }, "Restart queued.")),
-        button("Check for agent update", () => send({ id: c.id, do: "update" }, "Queued.")),
-        button("Remove", () => confirm("Remove " + c.name + " from the console?") && send({ id: c.id, do: "remove" }, "Removed.").then(() => location.hash = ""), "bad")),
-      el("div", { className: "row" },
-        button("Install updates", () => confirm("Check for and install updates on " + c.name + "? They may need to approve it on the computer.") && send({ id: c.id, do: "install_updates" }, "Queued.")),
-        button("Empty Trash and temp files", () => confirm("Empty the Trash and temporary files on " + c.name + "? Anything in the Trash will be gone for good.") && send({ id: c.id, do: "clean_disk" }, "Queued.")),
-        button("Clear stuck print jobs", () => confirm("Cancel all waiting print jobs on " + c.name + "?") && send({ id: c.id, do: "clear_print_jobs" }, "Queued.")),
-        button("Restart printing", () => confirm("Restart printing on " + c.name + "?") && send({ id: c.id, do: "restart_printing" }, "Queued."))),
-      el("p", { id: "note" })),
-    scheduleSection(c),
-    el("section", {}, el("h3", { textContent: "Terminal" }),
-      el("div", { className: "row" }, button("Open shell", () => startTerminal(c.id)), button("Close", stopTerminal)),
-      el("p", { id: "termnote", className: "dim", textContent: "You will be asked for your key passphrase." }),
-      el("div", { id: "term", hidden: true })),
-    el("section", {}, el("h3", { textContent: "Screen" }),
-      el("div", { className: "row" }, button("Show screen", startScreen), button("Stop", stopScreen)),
-      el("p", { className: "dim" }, "A snapshot every couple of seconds, not live control."),
-      el("p", { id: "screennote", className: "dim" }), el("img", { id: "screen", hidden: true })),
-    el("section", {}, el("h3", { textContent: "Saved commands" }), el("div", { id: "saved" }),
-      el("label", {}, "New command", cmdName), cmdText,
-      el("div", { className: "row" }, button("Save command", async () => { if (await saveCommand({ name: cmdName.value, command: cmdText.value })) cmdName.value = cmdText.value = ""; })),
-      el("p", { id: "cmdnote", className: "bad" })),
-    el("section", {}, el("h3", { textContent: "Files" }),
-      el("div", { className: "row" }, path, button("Go", () => browse(path.value)),
-        button("Up", () => folder && browse(folder.path.replace(/\/[^\/]*\/?$/, "") || "/"))),
-      el("div", { className: "row" }, button("Show home folder", () => browse(".")),
-        button("Upload file", () => folder ? chooser.click() : browse(".")),
-        button("New folder", () => { const n = folder && prompt("Folder name"); if (n) change({ do: "mkdir", path: join(folder.path, n) }); }), chooser),
-      el("p", { id: "filenote", className: "dim", textContent: "Open a shell and enter your passphrase first." }),
-      el("div", { id: "files" })),
-    el("section", {}, el("h3", { textContent: "Settings" }),
-      el("label", {}, "Name", name), el("label", {}, "Notes", notes),
-      el("label", {}, shell, " Allow shell access"),
-      el("label", { textContent: "Other devices this computer checks" }), gear,
-      el("div", { className: "row" }, button("Add device", () => addGear()), button("Save", save))),
-    el("section", {}, el("h3", { textContent: "Activity" }), el("div", { id: "log" })));
-  status(c);
-  showCommands();
+  update();
+  return { root, update };
 }
 
-// ---- schedules ----
-
-const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-const SCHEDULE_ACTIONS = [["restart", "Restart computer"], ["install_updates", "Install updates"], ["clean_disk", "Empty Trash and temp files"], ["message", "Show a message"]];
-const hhmm = (h, m) => String(h).padStart(2, "0") + ":" + String(m).padStart(2, "0");
-
-function scheduleText(s) {
-  const known = SCHEDULE_ACTIONS.find(a => a[0] === s.do);
-  const when = (s.weekday === -1 ? "Every day" : WEEKDAYS[s.weekday]) + " at " + hhmm(s.hour, s.minute);
-  const text = s.do === "message" && s.text ? " (" + s.text + ")" : "";
-  const uptime = s.min_uptime_days > 0 ? ", only if running for at least " + s.min_uptime_days + " days" : "";
-  return when + ": " + (known ? known[1] : s.do) + text + uptime;
+// ---- device picker, shared by pages that work on one computer at a time ----
+function ensureCurrent() { if (!dev(current) && computers.length) current = computers[0].id; }
+function picker(onchange) {
+  ensureCurrent();
+  const s = el("select", { className: "picker", ariaLabel: "Computer" }, ...computers.map(c => el("option", { value: c.id, textContent: c.name })));
+  s.value = current;
+  s.onchange = () => { current = s.value; localStorage.setItem("ha_device", current); onchange(); };
+  return s;
 }
 
-// One row per schedule, or a note when there are none.
-function scheduleRows(c) {
-  const items = list(c.schedules);
-  if (!items.length) return [el("p", { className: "dim", textContent: "No schedules yet." })];
-  return items.map(s => el("div", { className: "saved" },
-    el("span", { textContent: scheduleText(s) }),
-    button("Delete", () => confirm("Delete this schedule?") && scheduleRequest({ do: "delete", id: s.id }), "bad")));
-}
-
-// Rebuilds only the list, from the latest report, after an add or delete.
-function showSchedules() {
-  const box = $("schedules"), c = computers.find(x => x.id === shown);
-  if (box && c) box.replaceChildren(...scheduleRows(c));
-}
-
-async function scheduleRequest(body) {
-  const note = $("schednote");
-  try { await api("/api/schedule", body); note.className = "ok"; note.textContent = body.do === "add" ? "Scheduled." : "Deleted."; await load(); showSchedules(); }
-  catch (e) { note.className = "bad"; note.textContent = e.message; }
-}
-
-function scheduleSection(c) {
-  const action = el("select", {}, ...SCHEDULE_ACTIONS.map(([v, t]) => el("option", { value: v, textContent: t })));
-  const message = el("input", { type: "text", placeholder: "A message to show on their screen", maxLength: 500 });
-  const day = el("select", {}, el("option", { value: -1, textContent: "Every day" }), ...WEEKDAYS.map((d, i) => el("option", { value: i, textContent: d })));
-  const time = el("input", { type: "time", value: "08:00" });
-  const uptime = el("input", { type: "number", min: 0, placeholder: "Any" });
-  const add = () => {
-    if (!time.value) { $("schednote").className = "bad"; $("schednote").textContent = "Pick a time."; return; }
-    const [hour, minute] = time.value.split(":").map(Number);
-    const body = { do: "add", device: c.id, action: action.value, weekday: Number(day.value), hour, minute, min_uptime_days: Number(uptime.value) || 0 };
-    if (action.value === "message") body.text = message.value;
-    scheduleRequest(body);
+// ---- Gear ----
+function gearPage() {
+  const grid = el("div", { className: "grid" }), root = el("div", { className: "page" }, pageHead("Gear", "Routers, printers and other devices your computers can see."), grid);
+  const update = () => {
+    const items = computers.flatMap(c => list(c.report.gear).map(g => ({ g, c })));
+    grid.replaceChildren(...(items.length ? items.map(({ g, c }) => {
+      const s = !c.online ? "off" : g.online ? "ok" : "bad";
+      return el("div", { className: "card dev " + s, style: "cursor:default" }, el("div", { className: "t" }, el("div", { className: "avatar" }, icon(/print/i.test(g.name) ? "printer" : "gear")),
+        el("div", { className: "grow" }, el("h2", { textContent: g.name }), el("div", { className: "dim small", textContent: "Seen by " + c.name })),
+        el("span", { className: "pill " + s, textContent: !c.online ? "Not checked" : !g.online ? "Not answering" : g.state === "stopped" ? "Stopped" : "Connected" })),
+        ...list(g.supplies).map(inkRow), el("div", { style: "margin-top:12px" }, el("a", { href: "#/devices/" + c.id, textContent: "Open " + c.name })));
+    }) : [el("div", { className: "card" }, empty("gear", "No gear yet. Add a router or printer in Settings."))]));
   };
-  return el("section", {}, el("h3", { textContent: "Schedule" }), el("div", { id: "schedules" }, ...scheduleRows(c)),
-    el("label", {}, "Action", action), el("label", {}, "Message (for Show a message)", message),
-    el("div", { className: "row" }, el("label", {}, "Day", day), el("label", {}, "Time", time)),
-    el("label", {}, "Only if running for at least (days, optional)", uptime),
-    el("div", { className: "row" }, button("Add schedule", add)),
-    el("p", { id: "schednote" }));
+  update();
+  return { root, update };
 }
+
+// ---- Terminal & screen ----
+const termHost = el("div", { className: "termwrap" }, el("div", { id: "term" }));
+let termMode = "shell";
+
+function terminalPage() {
+  const note = el("p", { className: "dim small" }), screenNote = el("p", { className: "dim small" }), img = el("img", { className: "screen", alt: "Screen of the computer", hidden: true });
+  const shellBox = el("div", {}), screenBox = el("div", { hidden: true });
+  const seg = el("div", { className: "seg" });
+  const setMode = m => { termMode = m; for (const b of seg.children) b.classList.toggle("on", b.dataset.m === m); shellBox.hidden = m !== "shell"; screenBox.hidden = m !== "screen"; if (m === "shell") fitSoon(); };
+  seg.append(...[["shell", "Shell"], ["screen", "Screen"]].map(([m, t]) => el("button", { textContent: t, dataset: { m }, onclick: () => setMode(m) })));
+  const pick = picker(() => { updateNote(); });
+  const updateNote = () => {
+    const c = dev(current), live = terminal && terminal.sid;
+    note.textContent = live ? "Connected to " + (dev(terminal.id) || {}).name + "." : c ? "You will be asked for your key passphrase after you open a shell on " + c.name + "." : "";
+    screenNote.textContent = c && !c.screen ? "Screen view is off for " + c.name + ". Turn it on in Settings first." : "A snapshot every couple of seconds, not live control. Needs an open shell.";
+  };
+  shellBox.append(card("", el("div", { className: "row", style: "margin-bottom:12px" }, btn("Open shell", () => startTerminal(current).then(updateNote), "primary", "terminal"), btn("Close", () => { stopTerminal(); updateNote(); }), note), termHost));
+  screenBox.append(card("", el("div", { className: "row", style: "margin-bottom:12px" }, btn("Show screen", () => startScreen(img, screenNote), "primary", "screen"), btn("Stop", () => stopScreen(img)), screenNote), img));
+  const root = el("div", { className: "page" }, pageHead("Terminal", "A secure shell and a look at the screen.", pick, seg), shellBox, screenBox);
+  img.id = "screen";
+  setMode(termMode); updateNote();
+  return { root, update: updateNote, leave: () => termHost.remove() };
+}
+const fitSoon = () => requestAnimationFrame(() => terminal && terminal.fit && terminal.fit());
 
 async function startTerminal(id) {
   stopTerminal();
-  const box = $("term"); box.hidden = false;
-  const term = new Terminal({ fontSize: 14, cursorBlink: true }), fit = new FitAddon.FitAddon();
+  const box = $("term"), term = new Terminal({ fontSize: 14, cursorBlink: true, theme: { background: "#0b0d12" } }), fit = new FitAddon.FitAddon();
   term.loadAddon(fit); term.open(box); fit.fit(); term.focus();
-  const me = terminal = { term, sid: null };
+  const me = terminal = { term, sid: null, id, fit: () => fit.fit() };
   try { me.sid = (await api("/api/term/open", { id, cols: term.cols, rows: term.rows })).sid; }
-  catch (e) { term.write(e.message); return; }
+  catch (e) { term.write(e.message); toast(e.message, true); return; }
   if (terminal !== me) return api("/api/term/close", { sid: me.sid });
-  // send keystrokes one request at a time, so they arrive in order
   let queue = "", busy = false;
   me.send = async d => {
     queue += d;
@@ -387,37 +308,14 @@ async function startTerminal(id) {
   term.onData(me.send);
   term.onResize(({ cols, rows }) => api("/api/term/resize", { sid: me.sid, cols, rows }).catch(() => {}));
   me.resize = () => fit.fit(); addEventListener("resize", me.resize);
-  while (terminal === me) {
-    let r;
-    try { r = await api("/api/term/read?sid=" + encodeURIComponent(me.sid)); }
-    catch { r = { data: "", closed: true }; }
-    term.write(Uint8Array.from(atob(r.data), ch => ch.charCodeAt(0)));
-    if (r.closed) { term.write("\r\n[closed]\r\n"); break; }
-  }
-}
-
-async function startScreen() {
-  stopScreen();
-  if (!terminal || !terminal.sid) return $("screennote").textContent = "Open a shell first.";
-  const sid = terminal.sid, img = $("screen"), note = $("screennote");
-  const tick = async () => {
-    try {
-      const r = await fetch("/api/screen?sid=" + encodeURIComponent(sid), { headers: { "X-Help": "1" } });
-      if (!r.ok) { note.textContent = (await r.json()).error; img.hidden = true; return; }
-      const url = URL.createObjectURL(await r.blob()), old = img.src;
-      img.src = url; img.hidden = false; note.textContent = "";
-      if (old) URL.revokeObjectURL(old);
-    } catch { note.textContent = "Lost the connection."; }
-  };
-  tick();
-  screenTimer = setInterval(tick, 2500);
-}
-
-function stopScreen() {
-  clearInterval(screenTimer); screenTimer = null;
-  const img = $("screen"); if (!img) return;
-  if (img.src) URL.revokeObjectURL(img.src);
-  img.src = ""; img.hidden = true;
+  (async () => {
+    while (terminal === me) {
+      let r;
+      try { r = await api("/api/term/read?sid=" + encodeURIComponent(me.sid)); } catch { r = { data: "", closed: true }; }
+      term.write(Uint8Array.from(atob(r.data), ch => ch.charCodeAt(0)));
+      if (r.closed) { term.write("\r\n[closed]\r\n"); me.sid = null; break; }
+    }
+  })();
 }
 
 function stopTerminal() {
@@ -425,32 +323,291 @@ function stopTerminal() {
   const t = terminal; terminal = null;
   if (t.sid) api("/api/term/close", { sid: t.sid }).catch(() => {});
   stopScreen();
-  removeEventListener("resize", t.resize);
-  t.term.dispose();
-  if ($("term")) $("term").hidden = true;
+  if (t.resize) removeEventListener("resize", t.resize);
+  t.term.dispose(); $("term").replaceChildren();
+  folder = null;
 }
 
-function render() {
-  const id = location.hash.slice(1), c = computers.find(c => c.id === id);
-  $("list").hidden = $("add").hidden = !!c;
-  $("device").hidden = !c;
-  if (c) { if (shown !== id) { stopTerminal(); shown = id; open(c); } else status(c); return; }
-  stopTerminal(); shown = null; $("device").replaceChildren();
-  $("list").replaceChildren(...computers.map(homeCard));
+async function startScreen(img, note) {
+  stopScreen(img);
+  if (!terminal || !terminal.sid) { note.textContent = "Open a shell first."; return; }
+  const sid = terminal.sid;
+  const tick = async () => {
+    try {
+      const r = await fetch("/api/screen?sid=" + encodeURIComponent(sid), { headers: { "X-Help": "1" } });
+      if (!r.ok) { note.textContent = (await r.json()).error; img.hidden = true; return; }
+      const url = URL.createObjectURL(await r.blob()), old = img.src;
+      img.src = url; img.hidden = false; note.textContent = "Showing the screen.";
+      if (old) URL.revokeObjectURL(old);
+    } catch { note.textContent = "Lost the connection."; }
+  };
+  tick(); screenTimer = setInterval(tick, 2500);
+}
+function stopScreen(img = $("screen")) {
+  clearInterval(screenTimer); screenTimer = null;
+  if (!img) return;
+  if (img.src) URL.revokeObjectURL(img.src);
+  img.removeAttribute("src"); img.hidden = true;
 }
 
+// ---- Files ----
+async function fileRequest(url, options) {
+  const r = await fetch(url, { method: "POST", ...options, headers: { "X-Help": "1" } });
+  if (!r.ok) throw new Error((await r.json()).error || "Request failed");
+  return r;
+}
+async function files(body) {
+  if (!terminal || !terminal.sid) throw new Error("Open a shell and enter your passphrase first.");
+  return (await fileRequest("/api/files", { body: JSON.stringify({ sid: terminal.sid, ...body }) })).json();
+}
+
+function filesPage() {
+  const box = el("div"), root = el("div", { className: "page" }, pageHead("Files", "Browse, download and upload files on the computer."), box);
+  const status = el("p", { className: "dim small" }), listing = el("div");
+  const path = el("input", { type: "text", placeholder: "Folder" }), chooser = el("input", { type: "file", hidden: true });
+  const show = () => {
+    path.value = folder ? folder.path : "";
+    const parts = folder ? folder.path.split("/").filter(Boolean) : [];
+    crumbs.replaceChildren(btn("/", () => browse("/"), "sm ghost"), ...parts.flatMap((p, i) => [el("span", { className: "faint", textContent: "›" }), btn(p, () => browse("/" + parts.slice(0, i + 1).join("/")), "sm ghost")]));
+    if (!folder) return listing.replaceChildren(empty("folder", "Pick \u201CShow home folder\u201D to start."));
+    const rows = folder.files.slice().sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name)).map(f => {
+      const p = join(folder.path, f.name);
+      return el("div", { className: "file" + (f.dir ? " dir" : "") }, icon(f.dir ? "folder" : "file"),
+        f.dir ? el("a", { className: "nm link", href: "", textContent: f.name, onclick: e => { e.preventDefault(); browse(p); } }) : el("span", { className: "nm", textContent: f.name }),
+        el("span", { className: "dim small", textContent: f.dir ? "" : size(f.size) }),
+        el("div", { className: "acts" }, f.dir ? "" : btn("", () => download(p, f.name), "sm ghost", "down"),
+          btn("", async () => { const to = await ask("Rename", p, { ok: "Rename", input: f.name }); if (to && to !== f.name) change({ do: "rename", path: p, to: join(folder.path, to) }); }, "sm ghost", "edit"),
+          btn("", async () => { if (await ask("Delete " + f.name + "?", p + "\nThis cannot be undone.", { ok: "Delete", danger: true })) change({ do: f.dir ? "rmdir" : "delete", path: p }); }, "sm ghost danger", "trash")));
+    });
+    listing.replaceChildren(...(rows.length ? rows : [empty("folder", "This folder is empty.")]));
+  };
+  const crumbs = el("div", { className: "crumbs" });
+  const attempt = async work => { status.textContent = "Working…"; try { await work(); status.textContent = ""; } catch (e) { status.textContent = ""; toast(e.message, true); } };
+  const browse = p => attempt(async () => { folder = await files({ do: "list", path: p }); show(); });
+  const change = body => attempt(async () => { await files(body); folder = await files({ do: "list", path: folder.path }); show(); });
+  const download = (p, name) => attempt(async () => {
+    const r = await fileRequest("/api/files/download", { body: JSON.stringify({ sid: terminal && terminal.sid, path: p }) });
+    const url = URL.createObjectURL(await r.blob());
+    el("a", { href: url, download: name }).click(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+  });
+  chooser.onchange = async () => {
+    const file = chooser.files[0]; chooser.value = "";
+    if (!file || !folder || !terminal) return;
+    if (folder.files.some(f => f.name === file.name) && !await ask("Replace " + file.name + "?", "A file with that name is already here.", { ok: "Replace", danger: true })) return;
+    attempt(async () => { await fileRequest("/api/files/upload?" + new URLSearchParams({ sid: terminal.sid, path: join(folder.path, file.name) }), { body: file }); folder = await files({ do: "list", path: folder.path }); show(); });
+  };
+  path.onkeydown = e => e.key === "Enter" && browse(path.value);
+  const build = () => {
+    const live = terminal && terminal.sid;
+    if (!live) { box.replaceChildren(card("", empty("terminal", "Files travel over your shell. Open a shell on a computer first."), el("div", { className: "row", style: "justify-content:center" }, btn("Go to Terminal", () => goto("#/terminal"), "primary", "terminal")))); return; }
+    box.replaceChildren(card("", el("div", { className: "row" }, el("span", { className: "chip ok" }, el("i"), (dev(terminal.id) || {}).name || "Computer"), el("div", { className: "grow", style: "min-width:200px" }, path), btn("Go", () => browse(path.value), "", "play"), btn("Up", () => folder && browse(folder.path.replace(/\/[^\/]*\/?$/, "") || "/"), "", "up")),
+      el("div", { className: "row", style: "margin:12px 0" }, btn("Home folder", () => browse("."), "sm"), btn("Upload file", () => folder ? chooser.click() : browse("."), "sm", "upload"),
+        btn("New folder", async () => { const n = folder && await ask("New folder", "", { ok: "Create", input: "" }); if (n) change({ do: "mkdir", path: join(folder.path, n) }); }, "sm", "plus"), chooser, status),
+      crumbs, listing));
+    show(); if (!folder) browse(".");
+  };
+  build();
+  return { root, update: () => { if (!!(terminal && terminal.sid) !== !!box.querySelector(".crumbs")) build(); } };
+}
+
+// ---- Commands ----
+async function saveCommand(body) { try { await api("/api/commands", body); await load(); return true; } catch (e) { toast(e.message, true); return false; } }
+
+function commandsPage() {
+  const listBox = el("div", { className: "list" }), name = el("input", { type: "text", placeholder: "Name, such as Disk usage", maxLength: 60 }), text = el("textarea", { rows: 3, className: "mono", placeholder: "Command, such as df -h", maxLength: 4000, spellcheck: false });
+  const run = async c => {
+    if (!terminal || !terminal.sid) { toast("Open a shell first.", true); return goto("#/terminal"); }
+    if (!await ask("Run in the open shell?", c.command, { ok: "Run" })) return;
+    terminal.send(c.command.replace(/\r?\n/g, "\r") + "\r"); goto("#/terminal"); setMode_shell(); terminal.term.focus();
+  };
+  const update = () => listBox.replaceChildren(...(commands.length ? commands.map(c => el("div", {}, el("div", { className: "grow" }, el("strong", { textContent: c.name }), el("pre", { textContent: c.command })),
+    btn("Run", () => run(c), "sm primary", "play"), btn("", async () => { if (await ask("Delete the saved command " + c.name + "?", "", { ok: "Delete", danger: true })) saveCommand({ do: "delete", id: c.id }); }, "sm ghost danger", "trash"))) : [empty("bolt", "No saved commands yet.")]));
+  update();
+  const root = el("div", { className: "page" }, pageHead("Commands", "Saved commands typed into your open shell, so you see the output."),
+    el("div", { className: "cols" }, card("Saved", listBox), card("New command", field("Name", name), field("Command", text), el("div", { className: "row", style: "margin-top:12px" }, btn("Save command", async () => { if (await saveCommand({ name: name.value, command: text.value })) name.value = text.value = ""; }, "primary", "check")))));
+  return { root, update };
+}
+const setMode_shell = () => { termMode = "shell"; };
+
+// ---- Schedules ----
+const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const SCHEDULE_ACTIONS = [["restart", "Restart computer"], ["install_updates", "Install updates"], ["clean_disk", "Empty Trash and temp files"], ["message", "Show a message"]];
+const hhmm = (h, m) => String(h).padStart(2, "0") + ":" + String(m).padStart(2, "0");
+function scheduleText(s) {
+  const known = SCHEDULE_ACTIONS.find(a => a[0] === s.do);
+  return (s.weekday === -1 ? "Every day" : WEEKDAYS[s.weekday]) + " at " + hhmm(s.hour, s.minute) + ": " + (known ? known[1] : s.do) + (s.do === "message" && s.text ? " (" + s.text + ")" : "")
+    + (s.min_uptime_days > 0 ? ", only if running for at least " + s.min_uptime_days + " days" : "");
+}
+async function scheduleRequest(body) { try { await api("/api/schedule", body); toast(body.do === "add" ? "Scheduled." : "Deleted."); await load(); } catch (e) { toast(e.message, true); } }
+
+function schedulesPage() {
+  ensureCurrent();
+  const listBox = el("div", { className: "list" });
+  const who = el("select", {}, ...computers.map(c => el("option", { value: c.id, textContent: c.name }))); who.value = current;
+  const action = el("select", {}, ...SCHEDULE_ACTIONS.map(([v, t]) => el("option", { value: v, textContent: t })));
+  const message = el("input", { type: "text", placeholder: "A message to show on their screen", maxLength: 500 });
+  const day = el("select", {}, el("option", { value: -1, textContent: "Every day" }), ...WEEKDAYS.map((d, i) => el("option", { value: i, textContent: d })));
+  const time = el("input", { type: "time", value: "08:00" }), uptime = el("input", { type: "number", min: 0, placeholder: "Any" });
+  const msgField = field("Message", message); msgField.hidden = true;
+  action.onchange = () => msgField.hidden = action.value !== "message";
+  const add = () => {
+    if (!time.value) return toast("Pick a time.", true);
+    const [hour, minute] = time.value.split(":").map(Number), body = { do: "add", device: who.value, action: action.value, weekday: Number(day.value), hour, minute, min_uptime_days: Number(uptime.value) || 0 };
+    if (action.value === "message") body.text = message.value;
+    scheduleRequest(body);
+  };
+  const update = () => {
+    const items = computers.flatMap(c => list(c.schedules).map(s => ({ c, s })));
+    listBox.replaceChildren(...(items.length ? items.map(({ c, s }) => el("div", {}, el("span", { className: "chip" }, c.name), el("span", { className: "grow", textContent: scheduleText(s) }),
+      btn("", async () => { if (await ask("Delete this schedule?", c.name + ": " + scheduleText(s), { ok: "Delete", danger: true })) scheduleRequest({ do: "delete", id: s.id }); }, "sm ghost danger", "trash"))) : [empty("clock", "No schedules yet.")]));
+  };
+  update();
+  const root = el("div", { className: "page" }, pageHead("Schedules", "Run maintenance on its own, at a time that suits them."),
+    el("div", { className: "cols" }, card("Upcoming", listBox), card("New schedule", field("Computer", who), field("Action", action), msgField,
+      el("div", { className: "cols", style: "gap:12px" }, field("Day", day), field("Time", time)), field("Only if running for at least (days, optional)", uptime),
+      el("div", { className: "row", style: "margin-top:12px" }, btn("Add schedule", add, "primary", "plus")))));
+  return { root, update };
+}
+
+// ---- History ----
+let hist = null, histBusy = false;
+function chart(points, { unit = "", color = "var(--accent)", min, max, fixed } = {}) {
+  const W = 600, H = 150, L = 34, R = 6, T = 10, B = 22, ts = points.map(p => p[0]), vs = points.map(p => p[1]);
+  const t0 = Math.min(...ts), t1 = Math.max(...ts);
+  let lo = min !== undefined ? min : Math.min(...vs), hi = max !== undefined ? max : Math.max(...vs);
+  if (hi === lo) { hi += 1; lo = Math.max(0, lo - 1); }
+  const x = t => L + (t1 > t0 ? (t - t0) / (t1 - t0) : .5) * (W - L - R), y = v => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
+  const NS = "http://www.w3.org/2000/svg", mk = (n, a, t) => { const e = document.createElementNS(NS, n); for (const k in a) e.setAttribute(k, a[k]); if (t) e.textContent = t; return e; };
+  const svg = mk("svg", { viewBox: `0 0 ${W} ${H}`, role: "img" });
+  for (const f of [0, .5, 1]) { const v = lo + (hi - lo) * f; svg.append(mk("line", { class: "grid", x1: L, x2: W - R, y1: y(v), y2: y(v) }), mk("text", { x: L - 6, y: y(v) + 4, "text-anchor": "end" }, Math.round(v))); }
+  const d = points.map(p => x(p[0]).toFixed(1) + "," + y(p[1]).toFixed(1));
+  if (points.length > 1) svg.append(mk("polygon", { class: "area", points: `${x(t0)},${H - B} ${d.join(" ")} ${x(t1)},${H - B}` }), mk("polyline", { class: "line", points: d.join(" ") }));
+  const fmt = t => new Date(t * 1000).toLocaleDateString([], { month: "short", day: "numeric" });
+  svg.append(mk("text", { x: L, y: H - 5 }, fmt(t0)), mk("text", { x: W - R, y: H - 5, "text-anchor": "end" }, "now"));
+  const dot = mk("circle", { class: "dot", r: 5, cx: -10, cy: -10 }); svg.append(dot);
+  const tip = el("div", { className: "tip" }), box = el("div", { className: "chart", style: "--c:" + color }, svg, tip);
+  box.onpointermove = e => {
+    const r = svg.getBoundingClientRect(), px = (e.clientX - r.left) / r.width * W;
+    const p = points.reduce((a, b) => Math.abs(x(b[0]) - px) < Math.abs(x(a[0]) - px) ? b : a);
+    dot.style.visibility = "visible"; dot.setAttribute("cx", x(p[0])); dot.setAttribute("cy", y(p[1]));
+    tip.style.left = x(p[0]) / W * r.width + "px"; tip.style.top = y(p[1]) / H * r.height + "px";
+    tip.textContent = p[1] + unit + " · " + new Date(p[0] * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }); tip.classList.add("on");
+  };
+  box.onpointerleave = () => { tip.classList.remove("on"); dot.style.visibility = "hidden"; };
+  return box;
+}
+
+function historyPage() {
+  const out = el("div", { className: "stack" });
+  const pick = picker(() => { hist = null; fetchHist(); draw(); });
+  const root = el("div", { className: "page" }, pageHead("History", "The last 30 days.", pick), out);
+  const fetchHist = () => {
+    ensureCurrent(); const id = current;
+    if (!id || histBusy || (hist && hist.id === id && Date.now() - hist.at < 60000)) return;
+    histBusy = true;
+    api("/api/history?id=" + encodeURIComponent(id)).then(d => { hist = { id, at: Date.now(), ...d }; }, () => { hist = { id, at: Date.now(), error: true }; })
+      .finally(() => { histBusy = false; if (view && view.root === root) draw(); });
+  };
+  const draw = () => {
+    const h = hist && hist.id === current ? hist : null;
+    if (!computers.length) return out.replaceChildren(card("", empty("chart", "No computers yet.")));
+    if (!h) { out.replaceChildren(el("div", { className: "skel" })); return fetchHist(); }
+    if (h.error) return out.replaceChildren(card("", empty("chart", "History is not available right now.")));
+    const series = list(h.series), cols = el("div", { className: "cols" });
+    const panel = (key, label, unit, opts) => {
+      const pts = series.filter(s => typeof s[key] === "number").map(s => [s.t, s[key]]);
+      return card(label, pts.length ? [el("div", { className: "big", textContent: pts[pts.length - 1][1] + unit }), pts.length > 1 ? chart(pts, { unit, ...opts }) : el("p", { className: "dim", textContent: "Not enough readings for a chart yet." })] : el("p", { className: "dim", textContent: "No readings yet." }));
+    };
+    cols.append(panel("disk_free_gb", "Disk free", " GB", { color: "var(--ok)" }), panel("battery", "Battery", "%", { color: "var(--warn)", min: 0, max: 100 }), panel("mem_used_pct", "Memory in use", "%", { min: 0, max: 100 }), panel("cpu_load", "CPU busy", "%", { color: "var(--bad)", min: 0, max: 100 }));
+    const events = list(h.events).slice(0, 30);
+    out.replaceChildren(cols, card("Problems", events.length ? el("div", { className: "timeline" }, ...events.map(e => el("div", { className: e.cleared_at ? "done" : "" },
+      el("div", { textContent: e.text }), el("div", { className: "dim small", textContent: "Started " + ago(e.at) + (e.cleared_at ? ", cleared " + ago(e.cleared_at) : ", still open") })))) : el("p", { className: "dim", textContent: "No problems recorded." })));
+  };
+  draw();
+  return { root, update: () => { fetchHist(); } };
+}
+
+// ---- Settings ----
+function settingsPage() {
+  ensureCurrent();
+  const body = el("div"), pick = picker(() => build());
+  const root = el("div", { className: "page" }, pageHead("Settings", "Per-computer options.", pick), body);
+  const build = () => {
+    const c = dev(current);
+    if (!c) return body.replaceChildren(card("", empty("settings", "No computers yet.")));
+    const name = el("input", { type: "text", value: c.name }), notes = el("textarea", { rows: 3, value: c.notes });
+    const shell = el("input", { type: "checkbox", checked: c.shell }), screenOn = el("input", { type: "checkbox", checked: c.screen }), gear = el("div");
+    const addGear = (g = { name: "", host: "" }) => {
+      const row = el("div", { className: "row", style: "margin-top:8px" }, el("div", { className: "grow" }, el("input", { type: "text", value: g.name, placeholder: "Router" })), el("div", { className: "grow" }, el("input", { type: "text", value: g.host, placeholder: "192.168.1.1" })));
+      row.append(btn("", () => row.remove(), "sm ghost danger", "trash")); gear.append(row);
+    };
+    c.gear.forEach(addGear);
+    const save = () => send({ id: c.id, do: "save", name: name.value, notes: notes.value, shell: shell.checked, screen: screenOn.checked,
+      gear: [...gear.children].map(r => { const [n, h] = r.querySelectorAll("input"); return { name: n.value, host: h.value }; }).filter(g => g.name || g.host) }, "Saved.");
+    body.replaceChildren(el("div", { className: "cols" },
+      card("General", field("Name", name), field("Notes", notes)),
+      card("Access", el("label", { className: "switch" }, el("span", { className: "t" }, "Allow shell access", el("small", { textContent: "Lets you open a terminal and browse files." })), shell),
+        el("label", { className: "switch" }, el("span", { className: "t" }, "Allow screen view", el("small", { textContent: "Off by default. Takes a snapshot of their screen while you have a shell open." })), screenOn)),
+      card("Other devices this computer checks", gear, el("div", { className: "row", style: "margin-top:12px" }, btn("Add device", () => addGear(), "sm", "plus")))),
+      el("div", { className: "row", style: "margin-top:16px;justify-content:space-between" },
+        btn("Remove computer", async () => { if (await ask("Remove " + c.name + "?", "It will disappear from the console.", { ok: "Remove", danger: true })) { await send({ id: c.id, do: "remove" }, "Removed."); current = ""; goto("#/devices"); } }, "danger", "trash"),
+        btn("Save changes", save, "primary", "check")));
+  };
+  build();
+  return { root, update: () => { if (!dev(current) || !body.firstChild) build(); } };
+}
+
+// ---- shell: routing, sidebar, theme ----
+const NAV = [["overview", "Overview", "home"], ["devices", "Devices", "devices"], ["gear", "Gear", "gear"], ["terminal", "Terminal", "terminal"], ["files", "Files", "folder"],
+  ["commands", "Commands", "bolt"], ["schedules", "Schedules", "clock"], ["history", "History", "chart"], ["settings", "Settings", "settings"]];
+const PAGES = { overview: overviewPage, devices: devicesPage, gear: gearPage, terminal: terminalPage, files: filesPage, commands: commandsPage, schedules: schedulesPage, history: historyPage, settings: settingsPage };
+
+function route() {
+  const parts = location.hash.replace(/^#\/?/, "").split("/"), key = parts[0] || "overview";
+  if (parts.length === 1 && dev(parts[0])) return goto("#/devices/" + parts[0]); // old links
+  const name = PAGES[key] ? key : "overview";
+  if (view && view.leave) view.leave();
+  if (view && view.name === "terminal") fitSoon();
+  document.body.classList.remove("menu");
+  const main = $("view");
+  if (!computers.length && !loaded) { main.replaceChildren(el("div", { className: "page" }, el("div", { className: "grid" }, el("div", { className: "skel" }), el("div", { className: "skel" }), el("div", { className: "skel" })))); view = null; return; }
+  view = key === "devices" && parts[1] ? { name, ...deviceDetailPage(parts[1]) } : { name, ...PAGES[name]() };
+  main.replaceChildren(view.root);
+  if (view.root.querySelector("#term") === null && name === "terminal") fitSoon();
+  const t = $("title"); t.textContent = (NAV.find(n => n[0] === name) || NAV[0])[1];
+  document.title = t.textContent + " · Help Agent";
+  for (const a of document.querySelectorAll("nav a")) a.classList.toggle("on", a.dataset.k === name);
+  window.scrollTo(0, 0);
+}
+
+function buildShell() {
+  const nav = $("nav");
+  nav.replaceChildren(...NAV.map(([k, t, ic]) => el("a", { href: "#/" + k, dataset: { k } }, icon(ic), t, k === "devices" ? el("span", { className: "count", id: "badge", hidden: true }) : "")));
+  $("brandicon").append(icon("shield")); $("menu").prepend(icon("menu"));
+  $("menu").onclick = () => document.body.classList.toggle("menu");
+  $("scrim").onclick = () => document.body.classList.remove("menu");
+  $("signout").prepend(icon("out")); $("themebtn").prepend(icon("moon"));
+  $("signout").onclick = () => api("/api/logout", {}).finally(() => location.href = "/login");
+  $("themebtn").onclick = () => {
+    const dark = matchMedia("(prefers-color-scheme: dark)").matches, now = document.documentElement.dataset.theme || (dark ? "dark" : "light"), next = now === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = next; localStorage.setItem("ha_theme", next);
+  };
+  addEventListener("keydown", e => { if (e.key === "Escape") document.body.classList.remove("menu"); });
+}
+
+let loaded = false;
 async function load() {
   try {
     const d = await api("/api/all");
-    computers = d.computers;
-    if (JSON.stringify(commands) !== JSON.stringify(d.commands)) { commands = d.commands; showCommands(); }
-    const on = computers.filter(c => c.online).length, bad = computers.filter(c => c.online && list(c.report.problems).length).length;
-    $("summary").textContent = computers.length ? `${on} of ${computers.length} online, ${bad} with problems` : "No computers added yet.";
-    $("mac").textContent = d.install.mac; $("win").textContent = d.install.windows; $("cmd").textContent = d.install.cmd;
-    render();
-  } catch { $("summary").textContent = "Cannot reach the server."; }
+    computers = d.computers; commands = d.commands; fillInstall(d);
+    const bad = computers.filter(c => stateOf(c) === "bad").length; $("badge").hidden = !bad; $("badge").textContent = bad;
+    if (!loaded) { loaded = true; ensureCurrent(); route(); } else if (view && view.update) view.update();
+    $("offline").hidden = true;
+  } catch (e) { $("offline").hidden = false; }
 }
-addEventListener("hashchange", render);
-$("signout").onclick = () => api("/api/logout", {}).finally(() => location.href = "/login");
+
+buildShell();
+addEventListener("hashchange", route);
+route();
 load();
 setInterval(load, 10000);

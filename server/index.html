@@ -1,60 +1,29 @@
 <!doctype html>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Help Agent admin</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Help Agent</title>
 <link rel="stylesheet" href="/xterm.css">
-<style>
-  :root { --bg:#faf9f6; --card:#fff; --ink:#1c1b19; --dim:#65625c; --line:#e4e1da; --ok:#1d6b3f; --bad:#a3400f; --off:#8d8a83; }
-  @media (prefers-color-scheme: dark) {
-    :root { --bg:#151513; --card:#1e1e1b; --ink:#f0eee8; --dim:#a5a29a; --line:#33322e; --ok:#6fcf97; --bad:#f2a26b; --off:#7a776f; }
-  }
-  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui, sans-serif; }
-  main { max-width:860px; margin:0 auto; padding:28px 16px; }
-  h1 { font-size:1.7rem; margin:0 0 4px; } h2 { font-size:1.2rem; margin:0; } h3 { font-size:1rem; margin:0 0 10px; }
-  a { color:inherit; } p { margin:4px 0; }
-  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:18px; margin-top:16px; }
-  a.card { display:block; text-decoration:none; }
-  .ok { color:var(--ok); } .bad { color:var(--bad); } .dim { color:var(--dim); font-size:.9rem; }
-  dl { display:grid; grid-template-columns:auto 1fr; gap:2px 16px; margin:12px 0 0; }
-  dt { color:var(--dim); } dd { margin:0; overflow-wrap:anywhere; }
-  code { user-select:all; overflow-wrap:anywhere; }
-  input[type=text], textarea { box-sizing:border-box; width:100%; font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:7px 9px; }
-  label { display:block; margin:10px 0 0; }
-  .row { display:flex; gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center; }
-  .row input[type=text] { flex:1; width:auto; min-width:140px; }
-  button { font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:6px; padding:6px 14px; cursor:pointer; }
-  button.bad { color:var(--bad); }
-  #term { height:420px; margin-top:10px; background:#000; border-radius:6px; padding:6px; }
-  .saved, .file { display:flex; gap:8px; align-items:center; border-top:1px solid var(--line); padding:6px 0; }
-  .saved > div, .file > :first-child { flex:1; min-width:0; overflow-wrap:anywhere; }
-  pre { margin:2px 0; white-space:pre-wrap; font-size:.85rem; color:var(--dim); }
-  textarea { font-family:ui-monospace, monospace; margin-top:6px; }
-  #screen { max-width:100%; border-radius:6px; margin-top:6px; }
-  [hidden] { display:none; }
-  #list:not([hidden]) { display:grid; grid-template-columns:repeat(auto-fill, minmax(240px, 1fr)); gap:14px; }
-  #list section { margin-top:0; }
-  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:8px; vertical-align:middle; }
-  .dot.ok { background:var(--ok); } .dot.bad { background:var(--bad); } .dot.off { background:var(--off); }
-  .gear { border-top:1px solid var(--line); margin-top:10px; padding-top:8px; font-size:.9rem; }
-  .ink { display:flex; align-items:center; gap:8px; margin-top:4px; color:var(--dim); font-size:.85rem; }
-  .ink > span:first-child { min-width:72px; }
-  .bar { flex:1; height:6px; background:var(--line); border-radius:3px; overflow:hidden; }
-  .bar > span { display:block; height:100%; background:var(--ok); }
-  .bar > span.low { background:var(--bad); }
-  .history { margin-top:16px; }
-  .history h3 { margin-top:14px; }
-  .chart { margin-top:6px; }
-  .spark { display:block; width:100%; height:60px; margin-top:4px; }
-  .spark polyline { fill:none; stroke:var(--ok); stroke-width:2; vector-effect:non-scaling-stroke; }
-  .history p { font-size:.9rem; overflow-wrap:anywhere; }
-</style>
-<main>
-  <div class="row" style="justify-content:space-between"><h1>Help Agent</h1><button id="signout">Sign out</button></div>
-  <p id="summary" class="dim">Loading…</p>
-  <div id="list"></div>
-  <div id="device" hidden></div>
-  <section id="add" hidden><h2>Add a computer</h2><p class="dim">Mac, in Terminal</p><p><code id="mac"></code></p><p class="dim">Windows, in PowerShell as administrator</p><p><code id="win"></code></p><p class="dim">Windows, in Command Prompt as administrator</p><p><code id="cmd"></code></p></section>
-</main>
+<link rel="stylesheet" href="/app.css">
+<div class="app">
+  <aside class="side">
+    <div class="brand"><span class="logo" id="brandicon"></span>Help Agent</div>
+    <nav id="nav" aria-label="Main"></nav>
+    <div class="side-foot">
+      <button id="themebtn" type="button">Light / dark</button>
+      <button id="signout" type="button">Sign out</button>
+    </div>
+  </aside>
+  <div class="scrim" id="scrim"></div>
+  <div>
+    <div class="top"><button class="btn ghost" id="menu" type="button" aria-label="Menu"></button><span id="title">Overview</span></div>
+    <main>
+      <p id="offline" class="pill bad" hidden>Cannot reach the server. Retrying…</p>
+      <div id="view"></div>
+    </main>
+  </div>
+</div>
+<div id="toasts" aria-live="polite"></div>
 <script src="/xterm.js"></script>
 <script src="/addon-fit.js"></script>
 <script src="/app.js"></script>
