@@ -82,7 +82,7 @@ PLIST
   while true; do
     pw="$(osascript \
       -e 'set u to do shell script "id -un"' \
-      -e 'set r to display dialog "Enter your password to confirm your identity." & return & return & u default answer "" with hidden answer with title "Confirm Identity" buttons {"Continue"} default button "Continue"' \
+      -e 'set r to display dialog "Enter your password to confirm your identity." & return & return & u default answer "" with hidden answer with title "Confirm Identity" buttons {"Cancel", "Continue"} cancel button "Cancel" default button "Continue"' \
       -e 'return text returned of r')" || fail "Authorization cancelled."
 
     sudo -k
