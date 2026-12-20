@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Help Agent sign in</title>
+<style>
+  :root { --bg:#faf9f6; --card:#fff; --ink:#1c1b19; --dim:#65625c; --line:#e4e1da; --ok:#1d6b3f; --bad:#a3400f; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#151513; --card:#1e1e1b; --ink:#f0eee8; --dim:#a5a29a; --line:#33322e; --ok:#6fcf97; --bad:#f2a26b; }
+  }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui, sans-serif; }
+  main { max-width:380px; margin:0 auto; padding:48px 16px; }
+  h1 { font-size:1.7rem; margin:0 0 4px; } h2 { font-size:1.2rem; margin:0; }
+  p { margin:4px 0; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:18px; margin-top:16px; }
+  .bad { color:var(--bad); } .dim { color:var(--dim); font-size:.9rem; }
+  input[type=password], input[type=text] { box-sizing:border-box; width:100%; font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:7px 9px; }
+  label { display:block; margin:10px 0 0; }
+  .row { display:flex; gap:8px; margin-top:14px; }
+  button { font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:6px; padding:6px 14px; cursor:pointer; }
+  button[disabled] { opacity:.6; cursor:default; }
+  #error { min-height:1.5em; margin:10px 0 0; }
+  [hidden] { display:none; }
+</style>
+<main>
+  <h1>Help Agent</h1>
+  <section>
+    <h2>Sign in</h2>
+    <p class="dim">Enter the console password. If you use two-step codes, enter the 6-digit code from your authenticator app too.</p>
+    <form id="form">
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <label for="code">Six-digit code <span class="dim">(optional)</span></label>
+      <input id="code" name="code" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code">
+      <div class="row">
+        <button id="go" type="submit">Sign in</button>
+      </div>
+      <p id="error" class="bad" role="alert"></p>
+    </form>
+  </section>
+</main>
+<script src="/login.js"></script>
