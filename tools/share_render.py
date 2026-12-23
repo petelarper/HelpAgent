@@ -242,7 +242,7 @@ def send(host, sync, folder):
             said.seek(0)
             why = " ".join(filter(None, [str(broke or ""), said.read().decode(errors="replace").strip()]))
             raise RuntimeError("copying failed: " + (why[-500:] or "connection lost"))
-    shell(host, "Remove-Item -LiteralPath (Join-Path %s %s)" % (at_home(folder), ps(NOTE)))
+    shell(host, "Remove-Item -Force -LiteralPath (Join-Path %s %s)" % (at_home(folder), ps(NOTE)))
     return todo
 
 
