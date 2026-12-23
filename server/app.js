@@ -137,7 +137,7 @@ let via = "", keyPath = "";
 const quote = t => /^[\w@%+=:,.\/-]+$/.test(t) ? t : "'" + t.replace(/'/g, "'\\''") + "'";
 const quotePath = t => t.startsWith("~/") ? "~/" + (t.length > 2 ? quote(t.slice(2)) : "") : quote(t); // the shell must expand ~
 const isWindows = c => /windows/i.test(c.report.os || "");
-const cantRender = c => !c.online ? "Offline" : isWindows(c) ? "Windows can't share renders yet" : !c.ssh ? "Shell access is off" : "";
+const cantRender = c => !c.online ? "Offline" : !c.ssh ? "Shell access is off" : "";
 const until = t => { const m = Math.max(1, Math.round((t - Date.now() / 1000) / 60)); return m < 60 ? "about " + m + " min left" : "about " + (m / 60).toFixed(1) + " hours left"; };
 // Short unique names for the command line, and the way back from them for the progress view.
 function shortNames() {

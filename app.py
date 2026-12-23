@@ -56,8 +56,10 @@ def call(path, body=None):
 
 MESSAGE_PS = ("Add-Type -AssemblyName PresentationFramework; "
               "[System.Windows.MessageBox]::Show($env:HELP_TEXT, 'A message for you') | Out-Null")
+# _MEI* folders hold the running app's own files (certificates included), so they stay
 CLEAN_PS = ('Clear-RecycleBin -Force -ErrorAction SilentlyContinue; '
-            'Remove-Item "$env:TEMP\\*" -Recurse -Force -ErrorAction SilentlyContinue')
+            'Get-ChildItem -LiteralPath $env:TEMP -Force | Where-Object { $_.Name -notlike "_MEI*" } | '
+            'Remove-Item -Recurse -Force -ErrorAction SilentlyContinue')
 CLEAR_JOBS_PS = "Get-Printer | ForEach-Object { Get-PrintJob -PrinterName $_.Name | Remove-PrintJob }"
 RESTART_PRINTING_MAC = "lpstat -p | awk '/^printer/{print $2}' | xargs -n1 cupsenable"
 

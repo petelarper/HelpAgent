@@ -1,4 +1,4 @@
-import os, sys, tempfile, time, unittest
+import json, os, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 from unittest import mock
 
@@ -149,6 +149,28 @@ class Tests(unittest.TestCase):
         for text in ("netsh wlan show interfaces", "BatteryFullChargedCapacity", "TotalVisibleMemorySize",
                      "LoadPercentage"):
             self.assertIn(text, collect.WINDOWS_SCRIPT)
+
+    def test_windows_ping_replies(self):
+        replies = {b"Reply from 192.168.1.1: bytes=32 time=2ms TTL=64": True,
+                   b"Reply from fe80::1%4: time<1ms": True,
+                   b"Antwort von ::1: Zeit=3 ms": True,
+                   b"Reply from 192.168.1.5: Destination host unreachable.": False}
+        for out, up in replies.items():
+            with mock.patch.object(sys, "platform", "win32"), \
+                    mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, out)):
+                self.assertEqual(collect.ping("printer.local"), up, out)
+
+    def test_windows_output_is_read_as_utf8(self):
+        with mock.patch.object(collect, "run", return_value='{"wifi": "x"}') as ran:
+            collect.windows()
+        self.assertEqual(ran.call_args.kwargs["encoding"], "utf-8-sig")
+
+    @unittest.skipUnless(sys.platform == "win32", "needs Windows PowerShell")
+    def test_powershell_keeps_non_ascii_names(self):
+        ending = collect.WINDOWS_SCRIPT[collect.WINDOWS_SCRIPT.index("[Console]::OutputEncoding"):]
+        out = collect.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                           '$r = @{ name = "B$([char]0xFC)ro" }\n' + ending], 60, encoding="utf-8-sig")
+        self.assertEqual(json.loads(out), {"name": "B\u00fcro"})
 
 
 if __name__ == "__main__":

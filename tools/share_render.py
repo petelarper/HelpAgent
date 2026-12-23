@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Share a Blender render between this Mac and your other computers over SSH.
+"""Share a Blender render between this Mac and your other computers, Mac or Windows, over SSH.
 
 The Render page of the console writes this command for you. Run it from the project folder, on your own Mac. It is not
 part of the agent and is never sent out as an update.
@@ -14,7 +14,8 @@ In the Blender arguments, {out} {from} {to} {last} are filled in for each chunk 
 
 A quicker computer takes more chunks. A failed chunk goes to another computer. Run the same command to carry on after a stop.
 """
-import argparse, atexit, hashlib, os, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
+import argparse, atexit, base64, contextlib, hashlib, io, os, re, shlex, shutil, signal, subprocess, sys, tarfile
+import tempfile, threading, time
 from pathlib import Path
 
 REMOTE = "helpagent-render"  # in the home folder of the other computer
@@ -22,6 +23,10 @@ FIND = 'B=/Applications/Blender.app/Contents/MacOS/Blender; [ -x "$B" ] || B=ble
 SSH = ["ssh"]  # gets "-F file" when the console's computers are used
 RUNNING, STOPPING = set(), threading.Event()
 DROPPED = 255  # what ssh returns when the connection fails
+WINDOWS = set()  # names of the computers that turned out to run Windows
+MINE = ""  # this Mac's Blender version, such as "5.0"
+SPOT = "<o u t>"  # stands for the output folder on Windows. The spaces make sure its argument gets quoted
+NOTE = ".helpagent-sending"  # on a Windows computer: the files of a copy that has not finished
 
 
 def chunks(text, size):
@@ -72,21 +77,62 @@ def stop_all():
             pass
 
 
+def ssh_to(host, *options):
+    return [*SSH, *options, "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=15",
+            "-o", "ServerAliveCountMax=4", "--", host]
+
+
+def ps(text):
+    """A PowerShell string. PowerShell counts curly quotes as quotes too."""
+    return "'" + re.sub("(['\u2018\u2019\u201a\u201b])", r"\1\1", text) + "'"
+
+
+def at_home(path):
+    return "(Join-Path $env:USERPROFILE %s)" % ps(path)
+
+
+def powershell(script):
+    """A command line that works whether Windows SSH opens cmd.exe or PowerShell. cmd takes 8191 characters at most."""
+    script = ("$ProgressPreference='SilentlyContinue';$ErrorActionPreference='Stop';"
+              'try{' + script + '}catch{[Console]::WriteLine("$_");exit 1}')
+    line = ("powershell -NoProfile -NonInteractive -InputFormat None -OutputFormat Text -EncodedCommand " +
+            base64.b64encode(script.encode("utf-16-le")).decode())
+    if len(line) > 8100:
+        raise RuntimeError("The Blender arguments are too long for a Windows computer.")
+    return line
+
+
+def find_blender():
+    """PowerShell that sets $B. Versions install side by side, so this Mac's comes first, then the newest."""
+    return (r'$f=@(Get-Item "$env:ProgramFiles\Blender Foundation\Blender *\blender.exe" -ErrorAction SilentlyContinue'
+            r"|Sort-Object {[version](($_.Directory.Name -replace '[^\d.]')+'.0')} -Descending);"
+            "$B=@($f|Where-Object{$_.Directory.Name -eq %s})+$f|Select-Object -First 1 -ExpandProperty FullName;"
+            "if(-not $B){throw 'No Blender in Program Files on this computer.'};") % ps("Blender " + MINE)
+
+
 def shell(host, script):
-    """Run a script here or on another computer. -tt makes a dropped connection stop Blender there too."""
-    args = ["sh", "-c", script] if host == "here" else [
-        *SSH, "-tt", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=15",
-        "-o", "ServerAliveCountMax=4", "--", host, "sh -c " + shlex.quote(script)]
+    """Run a script here or on another computer: sh, or PowerShell on Windows.
+
+    -tt makes a dropped connection stop Blender on a Mac. On Windows it garbles the output, so there stdin stays open
+    instead, and the render script stops Blender when it closes."""
+    windows = host in WINDOWS
+    if host == "here":
+        args = ["sh", "-c", script]
+    else:
+        args = ssh_to(host, *([] if windows else ["-tt"])) + [powershell(script) if windows else "sh -c " + shlex.quote(script)]
     if STOPPING.is_set():
         raise RuntimeError("stopping")
-    p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         text=True, errors="replace", start_new_session=True)
+    p = subprocess.Popen(args, stdin=subprocess.PIPE if windows else subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", start_new_session=True)
     RUNNING.add(p)
     try:
-        text = p.communicate()[0]
-        return subprocess.CompletedProcess(args, p.returncode, text)
+        text = p.stdout.read()  # not communicate(), which closes stdin at once
+        return subprocess.CompletedProcess(args, p.wait(), text)
     finally:
         RUNNING.discard(p)
+        p.stdout.close()
+        if p.stdin:
+            p.stdin.close()
 
 
 def rsync(*args):
@@ -106,14 +152,131 @@ def blender_command(args, a, b):
     return " ".join(out)
 
 
+def windows_arguments(args, a, b):
+    """Blender's arguments as one Windows command line, with SPOT where the output folder goes."""
+    filled = []
+    for arg in args:
+        for name, value in (("{from}", a), ("{to}", b), ("{last}", b - 1), ("{out}", SPOT)):
+            arg = arg.replace(name, str(value))
+        filled.append(arg)
+    return subprocess.list2cmdline(filled)
+
+
+def windows_render(folder, args, a, b):
+    """PowerShell that renders one chunk. It stops Blender when stdin closes: the Mac stopped, or the connection did.
+
+    Blender gets an empty file as its stdin, because it can hang on a pipe that something else is reading."""
+    return (
+        "$D=%s;$O=Join-Path $D %s;" % (at_home(folder), ps(".share\\%d-%d" % (a, b))) +
+        "if(Test-Path -LiteralPath $O){Remove-Item -LiteralPath $O -Recurse -Force};"
+        '$null=New-Item -ItemType Directory -Force $O;$null=New-Item -ItemType File -Force "$O.in";' + find_blender() +
+        # keeps the computer awake, like caffeinate
+        "try{Add-Type -Name P -Namespace W -MemberDefinition '[DllImport(\"kernel32.dll\")]public static extern uint "
+        "SetThreadExecutionState(uint f);';$null=[W.P]::SetThreadExecutionState(2147483649)}catch{};"
+        "$A=%s.Replace(%s,$O);" % (ps(windows_arguments(args, a, b)), ps(SPOT)) +
+        "$eof=[Console]::OpenStandardInput().ReadAsync((New-Object byte[] 1),0,1);"
+        "$p=Start-Process -FilePath $B -ArgumentList $A -WorkingDirectory $D -NoNewWindow -PassThru "
+        '-RedirectStandardInput "$O.in" -RedirectStandardOutput "$O.log" -RedirectStandardError "$O.err";'
+        "$null=$p.Handle;"  # without this, ExitCode stays empty
+        "while(-not $p.WaitForExit(500)){if($eof.IsCompleted){taskkill /T /F /PID $p.Id|Out-Null;exit 1}};"
+        'Get-Content -LiteralPath "$O.log","$O.err" -Tail 15|ForEach-Object{[Console]::WriteLine($_)};'
+        # ssh reads only the last 8 bits, and takes 255 for a lost connection
+        "$c=$p.ExitCode;if($c -and (0,255 -contains ($c -band 255))){$c=1};exit $c")
+
+
+def files(path):
+    p = Path(path)
+    return [f for f in (sorted(p.rglob("*")) if p.is_dir() else [p]) if f.is_file() and "__pycache__" not in f.parts]
+
+
+def windows_listing(folder):
+    """PowerShell that prints size|time|name for each file in folder, then ?name for each file of an unfinished copy."""
+    return (
+        "$D=%s;$null=New-Item -ItemType Directory -Force $D;$n=(Get-Item -LiteralPath $D).FullName.Length+1;" % at_home(folder) +
+        "$t=@(foreach($f in Get-ChildItem -LiteralPath $D -Recurse -File -Force){'{0}|{1}|{2}' -f $f.Length,"
+        "[long][Math]::Floor(($f.LastWriteTimeUtc-[datetime]'1970-01-01').TotalSeconds),$f.FullName.Substring($n)});"
+        "$m=Join-Path $D %s;" % ps(NOTE) +
+        'if(Test-Path -LiteralPath $m){$t+=@(Get-Content -LiteralPath $m -Encoding UTF8|ForEach-Object{"?$_"})};'
+        '$b=[Text.Encoding]::UTF8.GetBytes(($t -join "`n")+"`n");[Console]::OpenStandardOutput().Write($b,0,$b.Length)')
+
+
+def to_send(sync, listing):
+    """The files that are missing or different on a Windows computer, going by its listing."""
+    there = {n.replace("\\", "/"): (int(size), int(when))
+             for size, when, n in re.findall(r"^(\d+)\|(\d+)\|(.+)$", listing, re.M)}
+    here = {f.as_posix(): (st.st_size, int(st.st_mtime)) for s in sync for f in files(s) for st in [f.stat()]}
+    # A copy that broke can leave its last file full length but partly zeros. Of the names it set out to send, that is
+    # the last one that looks complete. It goes first, so this still holds if this copy breaks too.
+    again = [n for n in re.findall(r"^\?(.+)$", listing, re.M) if n in here and there.get(n) == here[n]][-1:]
+    return again + [n for n in here if n not in again and there.get(n) != here[n]]
+
+
+def whole_seconds(info):
+    info.mtime = int(info.mtime)
+    return info
+
+
+def send(host, sync, folder):
+    """rsync for Windows, which has none: what is missing or different goes over as one tar stream. Returns the names."""
+    r = shell(host, windows_listing(folder))
+    if r.returncode:
+        raise RuntimeError("copying failed: " + r.stdout.strip()[-500:])
+    todo = to_send(sync, r.stdout)
+    if not todo:
+        return todo
+    note, broke = "\n".join(todo).encode(), None
+    with tempfile.TemporaryFile() as said:  # not a pipe, so a talkative tar can't stall the copy
+        p = subprocess.Popen(ssh_to(host) + ["tar -xf - -C " + folder], stdin=subprocess.PIPE, stdout=said, stderr=said)
+        try:
+            with tarfile.open(fileobj=p.stdin, mode="w|", dereference=True) as t:
+                info = tarfile.TarInfo(NOTE)
+                info.size = len(note)
+                t.addfile(info, io.BytesIO(note))
+                for name in todo:
+                    t.add(name, filter=whole_seconds)
+        except OSError as e:
+            broke = e
+        with contextlib.suppress(OSError):
+            p.stdin.close()
+        if p.wait() or broke:
+            said.seek(0)
+            why = " ".join(filter(None, [str(broke or ""), said.read().decode(errors="replace").strip()]))
+            raise RuntimeError("copying failed: " + (why[-500:] or "connection lost"))
+    shell(host, "Remove-Item -LiteralPath (Join-Path %s %s)" % (at_home(folder), ps(NOTE)))
+    return todo
+
+
+def fetch(host, where, tmp):
+    """Copy a finished chunk back from Windows. A stream that is cut off raises."""
+    broke = None
+    with tempfile.TemporaryFile() as said:
+        p = subprocess.Popen(ssh_to(host) + ["tar -cf - -C %s ." % where], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=said)
+        try:
+            with tarfile.open(fileobj=p.stdout, mode="r|") as t:
+                t.extractall(tmp, filter="data")
+            p.stdout.read()  # the padding at the end, so that tar can finish
+        except (tarfile.TarError, OSError) as e:
+            broke = e
+        p.stdout.close()
+        if p.wait() or broke:
+            said.seek(0)
+            why = " ".join(filter(None, [str(broke or ""), said.read().decode(errors="replace").strip()]))
+            raise RuntimeError("copying failed: " + (why[-500:] or "connection lost"))
+
+
 def render(host, folder, args, a, b, part):
     """Render one chunk and put its files in part, which only exists once the chunk is complete."""
     where = str(part) + ".tmp" if host == "here" else "%s/.share/%d-%d" % (folder, a, b)
     base = "" if host == "here" else "cd %s && " % shlex.quote(folder)
     target = shlex.quote(where) if host == "here" else '"$PWD"/' + shlex.quote(".share/%d-%d" % (a, b))
-    r = shell(host, base + "OUT=" + target + ' && rm -rf "$OUT" && mkdir -p "$OUT" && ' + "{ " + FIND +
-              'C=; command -v caffeinate >/dev/null && C="caffeinate -i"; $C "$B" ' + blender_command(args, a, b) +
-              ' > "$OUT.log" 2>&1 || { code=$?; tail -n 15 "$OUT.log"; exit $code; }; tail -n 15 "$OUT.log"; }')
+    if host in WINDOWS:
+        script = windows_render(folder, args, a, b)
+    else:
+        script = (base + "OUT=" + target + ' && rm -rf "$OUT" && mkdir -p "$OUT" && ' + "{ " + FIND +
+                  'C=; command -v caffeinate >/dev/null && C="caffeinate -i"; $C "$B" ' + blender_command(args, a, b) +
+                  ' > "$OUT.log" 2>&1 || { code=$?; tail -n 15 "$OUT.log"; exit $code; }; tail -n 15 "$OUT.log"; }')
+    r = shell(host, script)
     if r.returncode == DROPPED and host != "here":
         raise ConnectionError(r.stdout.strip()[-500:] or "connection lost")
     if r.returncode:
@@ -121,8 +284,12 @@ def render(host, folder, args, a, b, part):
     tmp = Path(str(part) + ".tmp")
     if host != "here":
         shutil.rmtree(tmp, ignore_errors=True)
-        rsync("%s:%s/" % (host, where), str(tmp) + "/")
-        shell(host, "rm -rf " + shlex.quote(where))
+        if host in WINDOWS:
+            fetch(host, where, tmp)
+            shell(host, "Remove-Item -LiteralPath %s -Recurse -Force" % at_home(where))
+        else:
+            rsync("%s:%s/" % (host, where), str(tmp) + "/")
+            shell(host, "rm -rf " + shlex.quote(where))
     sizes = [f.stat().st_size for f in tmp.rglob("*") if f.is_file()]
     if len(sizes) < b - a or 0 in sizes:  # Blender can exit normally after a script error
         raise RuntimeError("expected %d frames, got %d files%s. Blender said:\n%s" % (
@@ -228,9 +395,8 @@ def fingerprint(args, sync):
         p = Path(s)
         if not p.exists():
             raise ValueError("%s is not in this folder." % s)
-        for f in sorted(p.rglob("*")) if p.is_dir() else [p]:
-            if f.is_file() and "__pycache__" not in f.parts:
-                h.update(("%s %d %d\n" % (f, f.stat().st_size, f.stat().st_mtime_ns)).encode())
+        for f in files(p):
+            h.update(("%s %d %d\n" % (f, f.stat().st_size, f.stat().st_mtime_ns)).encode())
     return h.hexdigest()
 
 
@@ -251,10 +417,21 @@ def merge(parts, out):
 
 
 def version(host):
-    r = shell(host, FIND + '"$B" --version')
+    """The computer's Blender version. Also notes whether it runs Windows."""
+    global MINE
+    cant = "%s: can't run Blender there: %s"
+    if host != "here":
+        r = subprocess.run(ssh_to(host) + ["uname"], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace")
+        if r.returncode == DROPPED:
+            sys.exit(cant % (host, r.stderr.strip()[-500:]))
+        posix = not r.returncode and re.search("Darwin|Linux", r.stdout)
+        (WINDOWS.discard if posix else WINDOWS.add)(host)
+    r = shell(host, find_blender() + "& $B --version;exit $LASTEXITCODE" if host in WINDOWS else FIND + '"$B" --version')
     line = next((x.strip() for x in r.stdout.splitlines() if x.startswith("Blender ")), None)
     if r.returncode or not line:
-        sys.exit("%s: can't run Blender there: %s" % (host, r.stdout.strip()[-500:]))
+        sys.exit(cant % (host, r.stdout.strip()[-500:]))
+    if host == "here":
+        MINE = (re.findall(r"\d+\.\d+", line) or [""])[0]
     return line
 
 
@@ -297,7 +474,7 @@ def main():
     except ValueError as e:
         sys.exit(str(e))
 
-    found = {h: version(h) for h in hosts}
+    found = {h: version(h) for h in sorted(hosts, key="here".__ne__)}  # this Mac first: Windows looks for its version
     if len(set(found.values())) > 1:  # versions can draw the same scene differently
         sys.exit("Blender versions differ: " + ", ".join("%s has %s" % x for x in found.items()))
 
@@ -312,11 +489,14 @@ def main():
     folder = "%s/%s" % (REMOTE, re.sub(r"[^\w.-]", "_", Path.cwd().name, flags=re.ASCII))  # rsync splits names at spaces
     for h in away:
         print("%s: copying the project" % h, flush=True)
-        r = shell(h, "mkdir -p " + shlex.quote(folder))
-        if r.returncode:
-            sys.exit("%s: %s" % (h, r.stdout.strip()))
         try:
-            rsync("-R", *o.sync, "%s:%s/" % (h, folder))
+            if h in WINDOWS:
+                send(h, o.sync, folder)
+            else:
+                r = shell(h, "mkdir -p " + shlex.quote(folder))
+                if r.returncode:
+                    sys.exit("%s: %s" % (h, r.stdout.strip()))
+                rsync("-R", *o.sync, "%s:%s/" % (h, folder))
         except RuntimeError as e:
             sys.exit("%s: %s" % (h, e))
     atexit.register(stop_all)

@@ -29,7 +29,8 @@ class FixTests(unittest.TestCase):
 
     def test_linux_is_treated_as_mac(self):
         # tests run on Linux, which the existing code treats like a Mac
-        self.assertEqual(app.action_command({"do": "install_updates"})[0], "open")
+        with mock.patch.object(sys, "platform", "linux"):
+            self.assertEqual(app.action_command({"do": "install_updates"})[0], "open")
 
     def test_install_updates_opens_settings_on_mac(self):
         with mock.patch.object(sys, "platform", "darwin"):
