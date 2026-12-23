@@ -235,7 +235,7 @@ def fingerprint(args, sync):
 
 
 def merge(parts, out):
-    """Move every chunk's files into out. Checks for clashes first, so nothing is overwritten."""
+    """Move every chunk's files into out, oldest first. Checks for clashes first, so nothing is overwritten."""
     moves = {}
     for part in parts:
         for f in part.rglob("*"):
@@ -244,7 +244,7 @@ def merge(parts, out):
                 if to in moves or to.exists():
                     raise ValueError("Two chunks both made %s. Split the frames so each file comes from one chunk." % to)
                 moves[to] = f
-    for to, f in moves.items():
+    for to, f in sorted(moves.items(), key=lambda m: m[1].stat().st_mtime_ns):
         to.parent.mkdir(parents=True, exist_ok=True)
         f.rename(to)
     return len(moves)
@@ -322,17 +322,33 @@ def main():
     atexit.register(stop_all)
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, lambda *_: sys.exit("Stopped. Run the same command to carry on."))
-    rest = [c for c in todo if not parts[c].exists()]
+    rest, new, clash, merging = [c for c in todo if not parts[c].exists()], [], [], threading.Lock()
+
+    def deliver(done):
+        """Files reach out as each chunk finishes. A clash can't be fixed by trying again, so it ends the render."""
+        with merging:
+            try:
+                new.append(merge(done, out))
+            except ValueError as e:
+                clash.append(str(e))
+                stop_all()
+
+    def work(host, c):
+        render(host, folder, args, *c, parts[c])
+        deliver([parts[c]])
+
+    deliver([parts[c] for c in todo if c not in rest])  # left behind if an earlier run stopped here
+    if clash:
+        sys.exit(clash[0])
     count = lambda cs: sum(b - a for a, b in cs)
     progress = Progress(Path.cwd().name, str(out), hosts, count(todo), count(todo) - count(rest))
-    left = share(hosts, rest, lambda host, c: render(host, folder, args, *c, parts[c]), tell=progress.tell)
-    progress.finish("failed" if left else "finished")
+    left = share(hosts, rest, work, tell=progress.tell)
+    progress.finish("failed" if left or clash else "finished")
+    if clash:
+        sys.exit(clash[0])
     if left:
         sys.exit("Not finished: %s. Run the same command to try those again." % ", ".join("%d:%d" % c for c in left))
-    try:
-        print("Finished: %d new files in %s" % (merge(parts.values(), out), out))
-    except ValueError as e:
-        sys.exit(str(e))
+    print("Finished: %d new files in %s" % (sum(new), out))
 
 
 if __name__ == "__main__":
