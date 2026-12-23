@@ -6,3 +6,30 @@ dist/
 *.exe
 *.log
 config.json
+
+# secrets and local settings
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+tunnel_key*
+console_key*
+
+# local run data, exports and database files
+.local/
+data-export/
+*.db
+*.db-*
+*.tar.gz
+*.tgz
+
+# dependencies and system files
+.venv/
+venv/
+node_modules/
+.DS_Store
+# terminal library; setup.sh downloads it on the server
+server/xterm.js
+server/xterm.css
+server/addon-fit.js
