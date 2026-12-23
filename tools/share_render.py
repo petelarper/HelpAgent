@@ -14,12 +14,13 @@ In the Blender arguments, {out} {from} {to} {last} are filled in for each chunk 
 
 A quicker computer takes more chunks. A failed chunk goes to another computer. Run the same command to carry on after a stop.
 """
-import argparse, atexit, hashlib, os, re, shlex, shutil, subprocess, sys, tempfile, threading, time
+import argparse, atexit, hashlib, os, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 REMOTE = "helpagent-render"  # in the home folder of the other computer
 FIND = 'B=/Applications/Blender.app/Contents/MacOS/Blender; [ -x "$B" ] || B=blender; '
 SSH = ["ssh"]  # gets "-F file" when the console's computers are used
+RUNNING, STOPPING = set(), threading.Event()
 DROPPED = 255  # what ssh returns when the connection fails
 
 
@@ -61,13 +62,31 @@ def connect(specs, via, key):
     return names
 
 
-def shell(host, script, **kw):
+def stop_all():
+    """Stop every render this script started. Each has its own process group, so Blender stops with its shell."""
+    STOPPING.set()
+    for p in list(RUNNING):
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+
+def shell(host, script):
     """Run a script here or on another computer. -tt makes a dropped connection stop Blender there too."""
     args = ["sh", "-c", script] if host == "here" else [
         *SSH, "-tt", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=15",
         "-o", "ServerAliveCountMax=4", "--", host, "sh -c " + shlex.quote(script)]
-    return subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          text=True, errors="replace", **kw)
+    if STOPPING.is_set():
+        raise RuntimeError("stopping")
+    p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         text=True, errors="replace", start_new_session=True)
+    RUNNING.add(p)
+    try:
+        text = p.communicate()[0]
+        return subprocess.CompletedProcess(args, p.returncode, text)
+    finally:
+        RUNNING.discard(p)
 
 
 def rsync(*args):
@@ -136,6 +155,8 @@ def share(hosts, todo, work, pause=90, tell=lambda host, state, chunk: None):
                 if error:
                     todo.insert(0, chunk)
                 ready.notify_all()
+            if error and STOPPING.is_set():
+                return
             if error:
                 failures += 1
                 tell(host, "retrying" if failures < 2 else "failed", chunk)
@@ -298,6 +319,9 @@ def main():
             rsync("-R", *o.sync, "%s:%s/" % (h, folder))
         except RuntimeError as e:
             sys.exit("%s: %s" % (h, e))
+    atexit.register(stop_all)
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, lambda *_: sys.exit("Stopped. Run the same command to carry on."))
     rest = [c for c in todo if not parts[c].exists()]
     count = lambda cs: sum(b - a for a, b in cs)
     progress = Progress(Path.cwd().name, str(out), hosts, count(todo), count(todo) - count(rest))
