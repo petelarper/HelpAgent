@@ -1,5 +1,6 @@
-import contextlib, io, sys, tempfile, unittest
+import contextlib, io, os, sys, tempfile, unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import share_render as S
@@ -40,6 +41,18 @@ class ShareRender(unittest.TestCase):
                 S.merge([t / "a", t / "b"], t / "out")
             self.assertEqual(S.merge([t / "a"], t / "out"), 1)
             self.assertTrue((t / "b" / "same.png").exists())
+
+    def test_merge_moves_the_newest_file_last(self):
+        with tempfile.TemporaryDirectory() as t:
+            part, moved = Path(t) / "part", []
+            part.mkdir()
+            for age, name in enumerate(("z.png", "a.json")):
+                (part / name).touch()
+                os.utime(part / name, (age + 1, age + 1))
+            real = Path.rename
+            with mock.patch.object(Path, "rename", lambda f, to: (moved.append(f.name), real(f, to))):
+                S.merge([part], Path(t) / "out")
+            self.assertEqual(moved, ["z.png", "a.json"])
 
     def test_changed_files_change_the_fingerprint(self):
         with tempfile.TemporaryDirectory() as t:
