@@ -168,6 +168,7 @@ def remove(name):
         del d[i]
         save_devices(d)
     (STATE / (i + ".json")).unlink(missing_ok=True)
+    (STATE / (i + ".render")).unlink(missing_ok=True)
     print("Removed. An open shell connection ends when sshd is restarted.")
 
 
@@ -200,6 +201,32 @@ def totp(arg=""):
 USER = re.compile(r"[A-Za-z0-9._\\ -]{1,64}")
 
 
+RENDER_STATES = ("running", "finished", "failed", "waiting", "rendering", "retrying")
+
+
+def clean_render(b):
+    """Progress sent by tools/share_render.py. Only known fields are kept, at a sensible size."""
+    def number(v):
+        return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 10 ** 11 else None
+
+    def state(v):
+        if v not in RENDER_STATES:
+            raise ValueError("bad state")
+        return v
+    return {"name": str(b["name"])[:80], "folder": str(b.get("folder", ""))[:500], "state": state(b["state"]),
+            "total": number(b["total"]) or 0, "done": number(b["done"]) or 0, "eta": number(b.get("eta")),
+            "computers": [{"name": str(c["name"])[:80], "state": state(c["state"]), "done": number(c["done"]) or 0,
+                           "frames": str(c.get("frames", ""))[:40]} for c in b["computers"][:20]],
+            "checked": int(time.time())}
+
+
+def render_of(i):
+    r = read(STATE / (i + ".render"), None)
+    if r and r["state"] == "running" and time.time() - r["checked"] > 60:
+        r["state"] = "stopped"  # the script reports every few seconds while it runs
+    return r
+
+
 def computers():
     vm = setting("url").split("//")[-1]
     key = setting("key_path")
@@ -214,7 +241,7 @@ def computers():
                 identity, identity, setting("login", "ubuntu"), vm, v["port"], user)
         out.append({"id": i, "name": v["name"], "notes": v.get("notes", ""), "gear": v["gear"],
                     "shell": v.get("shell", True), "screen": v.get("screen", False),
-                    "log": v.get("log", []), "ssh": ssh, "report": r,
+                    "log": v.get("log", []), "ssh": ssh, "port": v["port"], "render": render_of(i), "report": r,
                     "waiting": [c["do"] for c in v.get("pending", [])],
                     "schedules": [p for p in plans if p["device"] == i],
                     "online": time.time() - r.get("checked", 0) < 180})
@@ -256,6 +283,7 @@ def change(body):
             del d[i]
             (STATE / (i + ".json")).unlink(missing_ok=True)
             (STATE / ("known_" + i)).unlink(missing_ok=True)
+            (STATE / (i + ".render")).unlink(missing_ok=True)
             history().forget(i)
         else:
             raise ValueError("Unknown action.")
@@ -588,7 +616,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, (HERE / name).read_bytes(), kind, [("Content-Security-Policy", CSP)])
         if url.path == "/api/all":
             return self.reply(200, {"computers": computers(), "install": install_commands(),
-                                    "commands": saved_commands()})
+                                    "commands": saved_commands(), "key": setting("key_path"),
+                                    "via": "%s@%s" % (setting("login", "ubuntu"), setting("url").split("//")[-1])})
         if url.path == "/api/history" and self.headers.get("X-Help") == "1":
             i = parse_qs(url.query).get("id", [""])[0]
             if i not in devices():
@@ -696,6 +725,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith(("/api/device", "/api/term/", "/api/files", "/api/commands", "/api/schedule", "/api/logout")):
             return self.console_post(self.path)
         i, v = self.device()
+        if i and self.path == "/api/render":
+            try:
+                write(STATE / (i + ".render"), json.dumps(clean_render(self.body())), 0o600)
+            except (ValueError, KeyError, TypeError, AttributeError):
+                return self.reply(400, {"error": "bad progress"})
+            return self.reply(200, {})
         if not i or self.path != "/api/report":
             return self.reply(403, {"error": "forbidden"})
         try:

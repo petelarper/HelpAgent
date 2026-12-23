@@ -41,6 +41,8 @@ const ICONS = {
   msg: "M4 5h16v11H9l-5 4z",
   power: "M12 3v9 M6.3 7a8 8 0 1 0 11.4 0",
   check: "M5 12l5 5 9-10",
+  film: "M3 5h18v14H3z M8 5v14 M16 5v14 M3 9.5h5 M3 14.5h5 M16 9.5h5 M16 14.5h5",
+  copy: "M9 9h11v12H9z M5 15H4V3h11v2",
 };
 const icon = name => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("fill", "none"); s.setAttribute("stroke", "currentColor"); s.setAttribute("stroke-width", "1.9"); s.setAttribute("stroke-linecap", "round"); s.setAttribute("stroke-linejoin", "round"); s.setAttribute("aria-hidden", "true"); s.innerHTML = `<path d="${ICONS[name]}"/>`; return s; };
 
@@ -130,10 +132,94 @@ function deviceCard(c) {
   return a;
 }
 
+// ---- Render: writes the command that shares a Blender render, and shows its progress ----
+let via = "", keyPath = "";
+const quote = t => /^[\w@%+=:,.\/-]+$/.test(t) ? t : "'" + t.replace(/'/g, "'\\''") + "'";
+const quotePath = t => t.startsWith("~/") ? "~/" + (t.length > 2 ? quote(t.slice(2)) : "") : quote(t); // the shell must expand ~
+const isWindows = c => /windows/i.test(c.report.os || "");
+const cantRender = c => !c.online ? "Offline" : isWindows(c) ? "Windows can't share renders yet" : !c.ssh ? "Shell access is off" : "";
+const until = t => { const m = Math.max(1, Math.round((t - Date.now() / 1000) / 60)); return m < 60 ? "about " + m + " min left" : "about " + (m / 60).toFixed(1) + " hours left"; };
+// Short unique names for the command line, and the way back from them for the progress view.
+function shortNames() {
+  const out = new Map();
+  for (const c of computers) { const base = c.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "computer"; let n = base, i = 2; while (n === "here" || [...out.values()].includes(n)) n = base + "-" + i++; out.set(c.id, n); }
+  return out;
+}
+
+function renderCard({ c, r }) {
+  const [cls, word] = { running: ["ok", "Rendering"], finished: ["ok", "Finished"], failed: ["bad", "Not finished"], stopped: ["warn", "Stopped"] }[r.state] || ["off", r.state];
+  const names = shortNames(), nameOf = n => n === "here" ? c.name : (computers.find(x => names.get(x.id) === n) || { name: n }).name, live = r.state === "running";
+  const words = { rendering: "Rendering", waiting: live ? "Ready" : "Done", retrying: "Trying again", failed: "Stopped after two failures" };
+  return el("section", { className: "card" }, el("div", { className: "row" }, el("h2", { className: "grow", textContent: r.name }), el("span", { className: "pill " + cls, textContent: word })),
+    el("div", { className: "row", style: "margin:12px 0 6px" }, el("span", { className: "big grow", textContent: r.done + " of " + r.total + " frames" }), el("span", { className: "dim", textContent: live ? (r.eta ? until(r.eta) : "Working out the time left") : ago(r.checked) })),
+    el("div", { className: "bar", role: "progressbar", ariaLabel: "Frames finished", ariaValueNow: r.done, ariaValueMax: r.total }, el("i", { style: "width:" + Math.min(100, 100 * r.done / (r.total || 1)) + "%" })),
+    el("div", { className: "list", style: "margin-top:16px" }, ...r.computers.map(x => el("div", {}, el("strong", { className: "grow", textContent: nameOf(x.name) }),
+      el("span", { className: x.state === "failed" ? "bad small" : "dim small", textContent: (words[x.state] || x.state) + (x.frames && live ? " " + x.frames : "") }), el("span", { className: "small", textContent: x.done + " frames" })))),
+    el("p", { className: "dim small", style: "margin-top:12px", textContent: r.state === "finished" ? "Saved on " + c.name + " in " + r.folder : live ? "" : "Run the same command again to carry on. Finished frames are kept." }));
+}
+
+const RENDER_DEFAULTS = { from: "", on: [], mode: "blend", project: "", file: "", first: "1", last: "250", ranges: "0:360", args: "", sync: "", out: "frames", script: "~/HelpAgent/tools/share_render.py" };
+function renderCommand(f) {
+  const names = shortNames(), others = f.on.map(dev).filter(c => c && c.id !== f.from && !cantRender(c)), blend = f.mode === "blend";
+  const first = Number(f.first), last = Number(f.last), sync = f.sync.trim();
+  const missing = !dev(f.from) ? "Choose the computer you start from." : !f.project.trim() ? "Fill in the project folder." : blend && !f.file.trim() ? "Fill in the Blender file." :
+    blend && !(f.first !== "" && Number.isInteger(first) && Number.isInteger(last) && first >= 0 && last >= first) ? "The last frame must come after the first." :
+    !blend && !/^\d+:\d+(,\d+:\d+)*$/.test(f.ranges.trim()) ? "Frame ranges look like 0:360 or 0:72,72:120." : !blend && !f.args.includes("{out}") ? "The Blender arguments need {out}, where frames are saved." :
+    !blend && others.length && !sync ? "List the files the other computers need." : !f.out.trim() ? "Choose a folder for the frames." : !f.script.trim() ? "Fill in where the script is." : "";
+  if (missing) return { missing };
+  const file = f.file.trim();
+  return { text: ["cd", quotePath(f.project.trim()), "&& python3", quotePath(f.script.trim()), "--on", quote(["here", ...others.map(c => names.get(c.id) + "=" + c.report.user + ":" + c.port)].join(",")),
+    ...(others.length ? ["--via", quote(via), ...(keyPath ? ["--key", quote(keyPath)] : [])] : []), "--frames", blend ? first + ":" + (last + 1) : f.ranges.trim(), "--out", quote(f.out.trim()),
+    ...(blend || sync ? ["--sync", ...(blend ? [quote(file)] : []), sync] : []), "--", blend ? "-b " + quote(file) + ' -o "{out}/frame_####" -s "{from}" -e "{last}" -a' : f.args.trim().replace(/\s*\n\s*/g, " ")].filter(Boolean).join(" ") };
+}
+
+function renderPage() {
+  let f = { ...RENDER_DEFAULTS };
+  try { Object.assign(f, JSON.parse(localStorage.getItem("ha_render"))); } catch { /* start fresh */ }
+  if (!dev(f.from)) f.from = (computers.find(c => c.online && !isWindows(c)) || computers[0] || {}).id || "";
+  const live = el("div", { className: "stack" }), who = el("div", { className: "pick" }), out = el("code"), hint = el("p", { className: "dim small" }), copyBtn = btn("Copy command", () => copy(renderCommand(f).text), "primary", "copy");
+  const write = () => { localStorage.setItem("ha_render", JSON.stringify(f)); const { text, missing } = renderCommand(f); out.parentNode.hidden = !text; out.textContent = text || ""; copyBtn.disabled = !text;
+    hint.textContent = missing || "Paste it into Terminal on " + dev(f.from).name + ". Progress shows up here."; };
+  const input = (label, key, placeholder, tag = "input") => field(label, el(tag, { ...(tag === "input" ? { type: "text" } : { rows: 3, className: "mono" }), value: f[key], placeholder: placeholder || "", spellcheck: false, oninput: e => { f[key] = e.target.value; write(); } }));
+  const start = el("select", { onchange: () => { f.from = start.value; people(); write(); } });
+  let shown = "";
+  const people = () => {
+    const now = JSON.stringify([f.from, computers.map(c => [c.id, c.name, cantRender(c), c.report.os])]); if (now === shown) return; shown = now; // keeps focus while typing
+    start.replaceChildren(...computers.filter(c => !isWindows(c)).map(c => el("option", { value: c.id, textContent: c.name }))); start.value = f.from;
+    const others = computers.filter(c => c.id !== f.from);
+    who.replaceChildren(...(others.length ? others.map(c => { const no = cantRender(c);
+      return el("label", { className: "pickrow" + (no ? " no" : "") }, el("input", { type: "checkbox", checked: !no && f.on.includes(c.id), disabled: !!no, onchange: e => { f.on = f.on.filter(x => x !== c.id).concat(e.target.checked ? c.id : []); write(); } }),
+        el("span", { className: "grow" }, el("strong", { textContent: c.name }), el("small", { textContent: no || c.report.os || "" })));
+    }) : [el("p", { className: "dim", textContent: "Only one computer so far. Add another to share the work." })]));
+  };
+  const blend = el("div", { style: "margin-top:12px" }, input("Blender file", "file", "scene.blend"), el("div", { className: "two" }, input("First frame", "first"), input("Last frame", "last")));
+  const script = el("div", { style: "margin-top:12px" }, input("Frame ranges (the end is not included)", "ranges"), input("Blender arguments", "args", '-b --factory-startup -P film.py -- "{out}" "frames={from}:{to}"', "textarea"));
+  const seg = el("div", { className: "seg" });
+  const setMode = m => { f.mode = m; for (const b of seg.children) { b.classList.toggle("on", b.dataset.m === m); b.ariaPressed = b.dataset.m === m; } blend.hidden = m !== "blend"; script.hidden = m === "blend"; if (out.parentNode) write(); };
+  seg.append(...[["blend", "Blender file"], ["script", "Python script"]].map(([m, t]) => el("button", { type: "button", textContent: t, dataset: { m }, onclick: () => setMode(m) })));
+  const box = el("div", { className: "cmd" }, out);
+  const root = el("div", { className: "page" }, pageHead("Render", "Share a Blender render across your computers.", btn("Add a computer", () => goto("#/add"), "", "plus")), live,
+    el("div", { className: "cols" },
+      card("1. Computers", field("Start from", start), el("p", { className: "dim small", style: "margin-top:14px", textContent: "Also render on" }), who, el("p", { className: "dim small", textContent: "Every computer needs the same version of Blender." })),
+      card("2. Scene", seg, input("Project folder", "project", "~/Films/my-film"), blend, script, input("Other files it needs, such as a textures folder", "sync", "textures"),
+        el("details", {}, el("summary", { textContent: "More options" }), input("Save frames in (use a new folder after changing the scene)", "out"), input("Where the sharing script is on your computer", "script")))),
+    el("section", { className: "card", style: "margin-top:16px" }, el("h3", { textContent: "3. Start" }), box, el("div", { className: "row", style: "margin-top:12px" }, copyBtn, hint)));
+  setMode(f.mode);
+  const update = () => {
+    const all = computers.filter(c => c.render).map(c => ({ c, r: c.render })).sort((a, b) => b.r.checked - a.r.checked);
+    live.replaceChildren(...all.filter(x => x.r.state === "running" || Date.now() / 1000 - x.r.checked < 86400).map(renderCard)); live.style.marginBottom = live.children.length ? "16px" : "";
+    people(); write();
+  };
+  update();
+  return { root, update };
+}
+
+function addPage() { const c = addCard(), root = el("div", { className: "page" }, pageHead("Add a computer", "Run one command on the new computer. It shows up here within a minute."), c); return { root }; }
+
 // ---- Overview ----
 function overviewPage() {
-  const stats = el("div", { className: "stats" }), grid = el("div", { className: "grid" }), attention = el("div"), add = addCard();
-  const root = el("div", { className: "page" }, pageHead("Overview", "Everything at a glance.", btn("Add a computer", () => add.scrollIntoView({ behavior: "smooth" }), "primary", "plus")), stats, attention, grid, add);
+  const stats = el("div", { className: "stats" }), grid = el("div", { className: "grid" }), attention = el("div");
+  const root = el("div", { className: "page" }, pageHead("Health", "The computers you look after, at a glance.", btn("Add a computer", () => goto("#/add"), "", "plus")), stats, attention, grid);
   const update = () => {
     const on = computers.filter(c => c.online), bad = computers.filter(c => stateOf(c) === "bad");
     const gears = computers.flatMap(c => list(c.report.gear).map(g => ({ g, c }))), down = gears.filter(x => x.c.online && !x.g.online);
@@ -144,8 +230,8 @@ function overviewPage() {
     const items = computers.flatMap(c => problemsOf(c).map(p => ({ c, p })));
     attention.replaceChildren(items.length ? card("Needs attention", el("div", { className: "list" }, ...items.slice(0, 8).map(({ c, p }) =>
       el("a", { href: "#/devices/" + c.id, style: "text-decoration:none;color:inherit" }, el("span", { className: "pill bad", textContent: c.name }), el("span", { className: "grow", textContent: p }), el("span", { className: "faint hide-s", textContent: "Open" }))))) : "");
-    attention.firstChild && (attention.firstChild.style.marginBottom = "16px");
-    grid.replaceChildren(...(computers.length ? computers.map(deviceCard) : [el("div", { className: "card" }, empty("devices", "No computers yet. Use the install commands below to add one."))]));
+    attention.firstElementChild && (attention.firstElementChild.style.marginBottom = "16px");
+    grid.replaceChildren(...(computers.length ? computers.map(deviceCard) : [el("div", { className: "card" }, empty("devices", "No computers yet. Choose \u201CAdd a computer\u201D to start."))]));
   };
   update();
   return { root, update };
@@ -155,19 +241,19 @@ let installCmds = {};
 function addCard() {
   const row = (label, key) => el("div", { className: "field" }, el("span", { textContent: label }), el("code", { id: "i_" + key }));
   const c = card("Add a computer", row("Mac, in Terminal", "mac"), row("Windows, in PowerShell as administrator", "win"), row("Windows, in Command Prompt as administrator", "cmd"));
-  c.id = "add"; c.style.marginTop = "16px"; c.append(el("div", { className: "row", style: "margin-top:12px" }, btn("Copy Mac command", () => copy(installCmds.mac), "sm"), btn("Copy PowerShell command", () => copy(installCmds.windows), "sm")));
+  c.append(el("div", { className: "row", style: "margin-top:12px" }, btn("Copy Mac command", () => copy(installCmds.mac), "sm"), btn("Copy PowerShell command", () => copy(installCmds.windows), "sm")));
   return c;
 }
 async function copy(text) { try { await navigator.clipboard.writeText(text); toast("Copied."); } catch { toast("Select the command and copy it.", true); } }
 function fillInstall(d) {
-  installCmds = d.install || {};
+  installCmds = d.install || {}; via = d.via || ""; keyPath = d.key || "";
   for (const [k, v] of [["mac", installCmds.mac], ["win", installCmds.windows], ["cmd", installCmds.cmd]]) if ($("i_" + k)) $("i_" + k).textContent = v || "";
 }
 
 // ---- Devices ----
 function devicesPage() {
   const grid = el("div", { className: "grid" });
-  const root = el("div", { className: "page" }, pageHead("Devices", "Every computer you look after."), grid);
+  const root = el("div", { className: "page" }, pageHead("Computers", "Open one for its shell, files and details.", btn("Add a computer", () => goto("#/add"), "primary", "plus")), grid);
   const update = () => grid.replaceChildren(...(computers.length ? computers.map(deviceCard) : [el("div", { className: "card" }, empty("devices", "No computers yet."))]));
   update();
   return { root, update };
@@ -199,10 +285,10 @@ async function send(body, done) {
 
 function deviceDetailPage(id) {
   const c0 = dev(id);
-  if (!c0) return { root: el("div", { className: "page" }, el("a", { className: "crumb", href: "#/devices" }, icon("back"), "All devices"), card("", empty("devices", "That computer is not in the console anymore."))) };
+  if (!c0) return { root: el("div", { className: "page" }, el("a", { className: "crumb", href: "#/devices" }, icon("back"), "All computers"), card("", empty("devices", "That computer is not in the console anymore."))) };
   current = id; localStorage.setItem("ha_device", id);
   const head = el("div", { className: "card" }), body = el("div", { className: "cols", style: "margin-top:16px" }), message = el("input", { type: "text", placeholder: "A message to show on their screen", maxLength: 500 });
-  const root = el("div", { className: "page" }, el("a", { className: "crumb", href: "#/devices" }, icon("back"), "All devices"), head, body);
+  const root = el("div", { className: "page" }, el("a", { className: "crumb", href: "#/devices" }, icon("back"), "All computers"), head, body);
   const fix = (label, ic, action, ask_, cls) => btn(label, async () => { if (await ask(label + "?", ask_, { ok: "Yes, do it", danger: cls === "danger" })) send({ id, do: action }, "Queued for " + dev(id).name + "."); }, "", ic);
   const sendMsg = async () => { if (await send({ id, do: "message", text: message.value }, "Message queued.")) message.value = ""; };
   const actions = card("Quick fixes", el("div", { className: "row" }, el("div", { className: "grow", style: "min-width:200px" }, message), btn("Send message", sendMsg, "primary", "msg")),
@@ -221,7 +307,7 @@ function deviceDetailPage(id) {
       el("div", { className: "grow" }, el("div", { className: "row" }, el("h1", { textContent: c.name }), pill(c)),
         el("div", { className: "dim", textContent: [r.os, r.user && "signed in as " + r.user, lastSeen(c)].filter(Boolean).join(" · ") }),
         c.notes ? el("div", { className: "dim small", textContent: c.notes, style: "margin-top:4px" }) : ""),
-      el("div", { className: "row tight" }, btn("Terminal", () => goto("#/terminal"), "", "terminal"), btn("Files", () => goto("#/files"), "", "folder"), btn("History", () => goto("#/history"), "", "chart"), btn("Settings", () => goto("#/settings"), "", "settings"))),
+      el("div", { className: "row tight" }, btn("Shell", () => goto("#/terminal"), "primary", "terminal"), btn("Files", () => goto("#/files"), "", "folder"), btn("History", () => goto("#/history"), "", "chart"), btn("Settings", () => goto("#/settings"), "", "settings"))),
       el("div", { className: "meters", style: "margin-top:18px" }, ...meters(c)));
     const probs = problemsOf(c);
     const health = card("Health", !c.online ? el("p", { className: "bad", textContent: headline(c) }) : probs.length ? probs.map(p => el("p", { className: "bad", textContent: p })) : el("p", { className: "ok", textContent: "Everything looks fine." }),
@@ -282,7 +368,7 @@ function terminalPage() {
   };
   shellBox.append(card("", el("div", { className: "row", style: "margin-bottom:12px" }, btn("Open shell", () => startTerminal(current).then(updateNote), "primary", "terminal"), btn("Close", () => { stopTerminal(); updateNote(); }), note), termHost));
   screenBox.append(card("", el("div", { className: "row", style: "margin-bottom:12px" }, btn("Show screen", () => startScreen(img, screenNote), "primary", "screen"), btn("Stop", () => stopScreen(img)), screenNote), img));
-  const root = el("div", { className: "page" }, pageHead("Terminal", "A secure shell and a look at the screen.", pick, seg), shellBox, screenBox);
+  const root = el("div", { className: "page" }, pageHead("Shell", "Type commands on the computer, or look at its screen.", pick, seg), shellBox, screenBox);
   img.id = "screen";
   setMode(termMode); updateNote();
   return { root, update: updateNote, leave: () => termHost.remove() };
@@ -558,23 +644,23 @@ function settingsPage() {
 }
 
 // ---- shell: routing, sidebar, theme ----
-const NAV = [["overview", "Overview", "home"], ["devices", "Devices", "devices"], ["gear", "Gear", "gear"], ["terminal", "Terminal", "terminal"], ["files", "Files", "folder"],
-  ["commands", "Commands", "bolt"], ["schedules", "Schedules", "clock"], ["history", "History", "chart"], ["settings", "Settings", "settings"]];
-const PAGES = { overview: overviewPage, devices: devicesPage, gear: gearPage, terminal: terminalPage, files: filesPage, commands: commandsPage, schedules: schedulesPage, history: historyPage, settings: settingsPage };
+const NAV = [["render", "Render", "film"], ["devices", "Computers", "devices"], ["terminal", "Shell", "terminal"], ["files", "Files", "folder"], ["commands", "Commands", "bolt"],
+  ["", "Support"], ["overview", "Health", "home"], ["gear", "Gear", "gear"], ["schedules", "Schedules", "clock"], ["history", "History", "chart"], ["settings", "Settings", "settings"]];
+const PAGES = { render: renderPage, add: addPage, overview: overviewPage, devices: devicesPage, gear: gearPage, terminal: terminalPage, files: filesPage, commands: commandsPage, schedules: schedulesPage, history: historyPage, settings: settingsPage };
 
 function route() {
-  const parts = location.hash.replace(/^#\/?/, "").split("/"), key = parts[0] || "overview";
+  const parts = location.hash.replace(/^#\/?/, "").split("/"), key = parts[0] || "render";
   if (parts.length === 1 && dev(parts[0])) return goto("#/devices/" + parts[0]); // old links
-  const name = PAGES[key] ? key : "overview";
+  const name = PAGES[key] ? key : "render";
   if (view && view.leave) view.leave();
   if (view && view.name === "terminal") fitSoon();
   document.body.classList.remove("menu");
   const main = $("view");
   if (!computers.length && !loaded) { main.replaceChildren(el("div", { className: "page" }, el("div", { className: "grid" }, el("div", { className: "skel" }), el("div", { className: "skel" }), el("div", { className: "skel" })))); view = null; return; }
   view = key === "devices" && parts[1] ? { name, ...deviceDetailPage(parts[1]) } : { name, ...PAGES[name]() };
-  main.replaceChildren(view.root);
+  main.replaceChildren(view.root); if (name === "add") fillInstall({ install: installCmds, via, key: keyPath });
   if (view.root.querySelector("#term") === null && name === "terminal") fitSoon();
-  const t = $("title"); t.textContent = (NAV.find(n => n[0] === name) || NAV[0])[1];
+  const t = $("title"); t.textContent = name === "add" ? "Add a computer" : NAV.find(n => n[0] === name)[1];
   document.title = t.textContent + " · Help Agent";
   for (const a of document.querySelectorAll("nav a")) a.classList.toggle("on", a.dataset.k === name);
   window.scrollTo(0, 0);
@@ -582,8 +668,8 @@ function route() {
 
 function buildShell() {
   const nav = $("nav");
-  nav.replaceChildren(...NAV.map(([k, t, ic]) => el("a", { href: "#/" + k, dataset: { k } }, icon(ic), t, k === "devices" ? el("span", { className: "count", id: "badge", hidden: true }) : "")));
-  $("brandicon").append(icon("shield")); $("menu").prepend(icon("menu"));
+  nav.replaceChildren(...NAV.map(([k, t, ic]) => !k ? el("h3", { textContent: t }) : el("a", { href: "#/" + k, dataset: { k } }, icon(ic), t, k === "devices" ? el("span", { className: "count", id: "badge", hidden: true }) : "")));
+  $("brandicon").append(icon("film")); $("menu").prepend(icon("menu"));
   $("menu").onclick = () => document.body.classList.toggle("menu");
   $("scrim").onclick = () => document.body.classList.remove("menu");
   $("signout").prepend(icon("out")); $("themebtn").prepend(icon("moon"));

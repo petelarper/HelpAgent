@@ -43,6 +43,7 @@ nav a svg { width:19px; height:19px; flex:none; }
 nav a:hover { background:var(--surface2); color:var(--ink); }
 nav a.on { background:color-mix(in srgb, var(--accent) 12%, transparent); color:var(--accent); }
 nav a .count { margin-left:auto; font-size:.75rem; font-weight:650; padding:1px 8px; border-radius:99px; background:var(--bad); color:#fff; }
+nav h3 { padding:18px 12px 6px; font-size:.72rem; }
 .side-foot { margin-top:auto; display:flex; flex-direction:column; gap:2px; padding-top:12px; border-top:1px solid var(--line); }
 .side-foot button { display:flex; align-items:center; gap:12px; width:100%; padding:9px 12px; border:0; background:none; color:var(--dim); border-radius:10px; font:inherit; font-weight:520; cursor:pointer; text-align:left; }
 .side-foot button:hover { background:var(--surface2); color:var(--ink); }
@@ -99,6 +100,17 @@ textarea { resize:vertical; } textarea.mono { font:.85rem ui-monospace, Menlo, m
 .chip.ok i { background:var(--ok); } .chip.bad i { background:var(--bad); } .chip.bad { color:var(--bad); }
 .empty { text-align:center; padding:36px 16px; color:var(--dim); }
 .empty svg { width:40px; height:40px; color:var(--faint); margin-bottom:8px; }
+
+/* render */
+.pick { display:grid; gap:8px; margin:6px 0 12px; }
+.pickrow { display:flex; align-items:center; gap:12px; padding:10px 12px; border:1px solid var(--line); border-radius:10px; cursor:pointer; }
+.pickrow:has(:checked) { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 8%, transparent); }
+.pickrow.no { cursor:default; color:var(--dim); } .pickrow small { display:block; color:var(--dim); }
+.pickrow input { width:18px; height:18px; margin:0; accent-color:var(--accent); }
+.seg + .field { margin-top:14px; }
+.two { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:12px; } .two > .field { margin-top:0; }
+details { margin-top:14px; } summary { cursor:pointer; color:var(--dim); font-size:.88rem; }
+.cmd { padding:12px 14px; border-radius:10px; background:var(--surface2); border:1px solid var(--line); }
 
 /* stats */
 .stats { display:grid; gap:14px; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); margin-bottom:22px; }
