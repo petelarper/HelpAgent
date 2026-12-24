@@ -130,8 +130,6 @@ PLIST
     done
   fi
 
-  sudo mkdir -p /etc/ssh/sshd_config.d
-  printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' | sudo tee /etc/ssh/sshd_config.d/000-helpagent.conf >/dev/null
   sudo launchctl enable system/com.openssh.sshd
   sudo launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist 2>/dev/null || true
 
