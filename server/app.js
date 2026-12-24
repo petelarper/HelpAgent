@@ -431,6 +431,7 @@ async function startScreen(img, note) {
   tick(); screenTimer = setInterval(tick, 2500);
 }
 let rfb = null, controlTry = 0;
+const badPassword = new Set();  // computers whose stored password was refused: ask by hand
 function stopControl() {
   controlTry++;
   if (rfb) rfb.disconnect();
@@ -454,12 +455,19 @@ async function startControl(img, box, login, note) {
   me.addEventListener("disconnect", () => {
     if (rfb !== me) return;
     rfb = null; box.hidden = true; login.hidden = true;
-    note.textContent = "Disconnected. Check that the shell is open and Screen Sharing is on, on that Mac.";
+    note.textContent = badPassword.has(id) ? "That sign-in was refused. Click Control screen again to type it." : "Disconnected. Check that the shell is open and Screen Sharing is on, on that Mac.";
   });
-  me.addEventListener("credentialsrequired", () => {
-    const user = el("input", { type: "text", placeholder: "Mac user name", autocomplete: "off", value: dev(id)?.report?.user || "" }), pass = el("input", { type: "password", placeholder: "Mac password", autocomplete: "off" });
+  me.addEventListener("securityfailure", () => badPassword.add(id));
+  me.addEventListener("credentialsrequired", async () => {
+    const c = dev(id) || {}, user = el("input", { type: "text", placeholder: "Mac user name", autocomplete: "off", value: c.report?.user || "" }),
+      pass = el("input", { type: "password", placeholder: "Mac password", autocomplete: "off" });
     login.replaceChildren(user, pass, el("button", { className: "btn primary", type: "submit" }, "Sign in"));
     login.onsubmit = e => { e.preventDefault(); login.hidden = true; me.sendCredentials({ username: user.value, password: pass.value }); login.replaceChildren(); };
+    if (!badPassword.has(id)) {
+      pass.value = await api("/api/vnc-password?sid=" + encodeURIComponent(sid)).then(r => r.password, () => "");
+      if (rfb !== me) return;
+      if (user.value && pass.value) return login.onsubmit(new Event("submit"));
+    }
     login.hidden = false; note.textContent = "Sign in with an account on that Mac.";
     (user.value ? pass : user).focus();
   });

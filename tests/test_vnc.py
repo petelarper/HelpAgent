@@ -1,5 +1,6 @@
-import io, os, socket, subprocess, sys, threading, unittest
+import io, json, os, socket, subprocess, sys, tempfile, threading, unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 
@@ -50,6 +51,20 @@ class Vnc(unittest.TestCase):
         thread.join(10)
         self.assertFalse(thread.is_alive())
         got.close()
+
+    def test_password_only_after_the_passphrase(self):
+        """Listing computers never includes it; only a shell that got past the passphrase does."""
+        import hub
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(hub, "STATE", Path(d)):
+            hub.save_devices({"a1": {"name": "A Mac", "token": "x", "port": 22001, "gear": [], "screen": True}})
+            hub.write(hub.STATE / "a1.secret", json.dumps({"mac_password": "hunter2"}), 0o600)
+            self.assertNotIn("hunter2", json.dumps(hub.computers()))
+            t = hub.Terminal.__new__(hub.Terminal)
+            t.device, t.closed, t.screen_cmd, t.socket = "a1", False, hub.MAC_SCREEN, Path(d) / "cm"
+            with self.assertRaises(ValueError):  # no control socket: the passphrase was not entered
+                t.mac_password()
+            t.socket.touch()
+            self.assertEqual(t.mac_password(), "hunter2")
 
 
 if __name__ == "__main__":

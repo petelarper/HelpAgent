@@ -170,6 +170,7 @@ def remove(name):
         save_devices(d)
     (STATE / (i + ".json")).unlink(missing_ok=True)
     (STATE / (i + ".render")).unlink(missing_ok=True)
+    (STATE / (i + ".secret")).unlink(missing_ok=True)
     print("Removed. An open shell connection ends when sshd is restarted.")
 
 
@@ -293,6 +294,7 @@ def change(body):
             (STATE / (i + ".json")).unlink(missing_ok=True)
             (STATE / ("known_" + i)).unlink(missing_ok=True)
             (STATE / (i + ".render")).unlink(missing_ok=True)
+            (STATE / (i + ".secret")).unlink(missing_ok=True)
             history().forget(i)
         else:
             raise ValueError("Unknown action.")
@@ -472,6 +474,12 @@ class Terminal:
         return subprocess.Popen(["ssh", "-F", "/dev/null", "-o", 'ControlPath="%s"' % self.socket, "-o", "ControlMaster=no",
                                  "-o", "BatchMode=yes", "-W", "localhost:5900"] + self.target,
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+    def mac_password(self):
+        """The stored account password, only for a shell whose key passphrase has been entered."""
+        if not self.controllable():
+            raise ValueError("Open a shell on a Mac with screen view on first.")
+        return read(STATE / (self.device + ".secret"), {}).get("mac_password", "")
 
     def files(self):
         """File access reuses this terminal's connection, so it works only after your passphrase."""
@@ -750,6 +758,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, t.screenshot(), "image/png")
             except ValueError as e:
                 return self.reply(409, {"error": str(e)})
+        if url.path == "/api/vnc-password" and self.headers.get("X-Help") == "1":
+            t = terminals.get(parse_qs(url.query).get("sid", [""])[0])
+            try:
+                return self.reply(200, {"password": t.mac_password() if t else ""})
+            except ValueError as e:
+                return self.reply(409, {"error": str(e)})
         if url.path == "/api/term/read" and self.headers.get("X-Help") == "1":
             t = terminals.get(parse_qs(url.query).get("sid", [""])[0])
             if not t:
@@ -849,6 +863,13 @@ class Handler(BaseHTTPRequestHandler):
                 write(STATE / (i + ".render"), json.dumps(clean_render(self.body())), 0o600)
             except (ValueError, KeyError, TypeError, AttributeError):
                 return self.reply(400, {"error": "bad progress"})
+            return self.reply(200, {})
+        if i and self.path == "/api/secret":
+            # Sent once by install.sh: the account password, so Control screen can sign in on its own.
+            try:
+                write(STATE / (i + ".secret"), json.dumps({"mac_password": str(self.body()["password"])[:200]}), 0o600)
+            except (ValueError, KeyError, TypeError, AttributeError):
+                return self.reply(400, {"error": "bad secret"})
             return self.reply(200, {})
         if not i or self.path != "/api/report":
             return self.reply(403, {"error": "forbidden"})
