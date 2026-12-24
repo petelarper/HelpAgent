@@ -7,9 +7,10 @@ key. The server never starts a render or holds your files, and other computers s
 ## Add a computer
 
 1. In the console, choose **Add a computer** and run the command on it.
-2. Install the same Blender version as on your Mac.
+2. It needs the same Blender version as your Mac. The install command installs 5.0.1.
 
-It must be a Mac: Windows has no `rsync`. For a shell, open **Shell** in the console.
+It can be a Mac or a Windows 10 or 11 PC. A PC also needs an NVIDIA (RTX or GTX), AMD or Intel graphics card for the film.
+You start renders from a Mac. For a shell, open **Shell** in the console.
 
 ## Render
 
@@ -30,7 +31,8 @@ Split on cuts because two kinds of graphics card can draw slightly different noi
 
 - Stopped or failed? Run the same command again. Finished frames are kept in `OUT/.share`.
 - Changed the scene? Choose a new folder under **More options**. The script refuses to mix old and new frames.
-- The other computer's copy is in `~/helpagent-render/PROJECT`. Delete it when you are done.
+- The other computer's copy is in `helpagent-render/PROJECT` in its home folder. Delete it when you are done.
 - Files go through the VM. For a computer on your own network, add it to `~/.ssh/config` with its local address and put its
-  short name in `--on` in place of `NAME=USER:PORT`. That is much quicker.
+  short name in `--on` in place of `NAME=USER:PORT`. That is much quicker. Not for Windows: its firewall only lets SSH in
+  through the server.
 - Progress needs Help Agent installed on the Mac you start from. Without it the render still works.

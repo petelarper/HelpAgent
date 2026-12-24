@@ -1,5 +1,6 @@
-import io, os, sys, tempfile, unittest, zipfile
+import io, os, shutil, subprocess, sys, tempfile, unittest, zipfile
 from pathlib import Path
+from unittest import mock
 
 os.environ["HELPAGENT_DATA"] = tempfile.mkdtemp()
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -47,6 +48,32 @@ class Tests(unittest.TestCase):
         for bad in (bundle("0.1"), bundle("99.1", "def ("), b"not a zip"):
             with self.assertRaises((ValueError, SyntaxError)):
                 app.install_update(bad)
+
+    def test_clean_disk_keeps_the_apps_own_files(self):
+        self.assertIn('-notlike "_MEI*"', app.CLEAN_PS)
+
+    @unittest.skipUnless(sys.platform == "win32", "needs Windows PowerShell")
+    def test_clean_temp_on_windows(self):
+        with tempfile.TemporaryDirectory() as t:
+            for name in ("_MEI123", "junk"):
+                (Path(t) / name).mkdir()
+                (Path(t) / name / "f").write_text("x")
+            script = app.CLEAN_PS.split("; ", 1)[1]   # not the real Recycle Bin
+            subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                           env=dict(os.environ, TEMP=t), check=True, timeout=60)
+            self.assertEqual(os.listdir(t), ["_MEI123"])
+
+    @unittest.skipUnless(sys.platform == "win32" and shutil.which("ssh"), "needs Windows and ssh")
+    def test_windows_ssh_accepts_tunnel_options(self):
+        # Windows' own ssh if it is there, not the one that comes with Git
+        own = Path(os.environ["SystemRoot"]) / "System32" / "OpenSSH" / "ssh.exe"
+        with tempfile.TemporaryDirectory(prefix="help agent ") as t, mock.patch.object(app, "DATA", Path(t)):
+            args = app.tunnel_command({"port": 22001, "host_key": "ssh-ed25519 AAAA"}, "example.com")
+            args[0] = str(own) if own.exists() else "ssh"
+            r = subprocess.run([args[0], "-G"] + args[1:], capture_output=True, encoding="utf-8",
+                               errors="replace", stdin=subprocess.DEVNULL, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("userknownhostsfile " + (Path(t) / "known_hosts").as_posix(), r.stdout)
 
 
 if __name__ == "__main__":

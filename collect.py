@@ -4,9 +4,9 @@ import json, os, platform, re, shutil, socket, subprocess, sys, time
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
-def run(args, timeout=20):
+def run(args, timeout=20, encoding=None):
     try:
-        return subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout,
+        return subprocess.run(args, capture_output=True, text=True, encoding=encoding, errors="replace", timeout=timeout,
                               stdin=subprocess.DEVNULL, creationflags=NO_WINDOW).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -79,12 +79,14 @@ if ($w -match 'Signal[ \t]*:[ \t]*(\d+)%') { $r.wifi_signal = [int]$matches[1] }
 $full = Get-CimInstance -Namespace root/wmi -ClassName BatteryFullChargedCapacity | Select-Object -First 1
 $design = Get-CimInstance -Namespace root/wmi -ClassName BatteryStaticData | Select-Object -First 1
 if ($full -and $design -and $design.DesignedCapacity) { $r.battery_health = [int][math]::Round(100 * $full.FullChargedCapacity / $design.DesignedCapacity) }
+# set last, so netsh above is still read in its own code page
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 $r | ConvertTo-Json -Depth 4 -Compress
 """
 
 
 def windows():
-    out = run(["powershell", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_SCRIPT], 90)
+    out = run(["powershell", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_SCRIPT], 90, encoding="utf-8-sig")
     try:
         return json.loads(out)
     except ValueError:
@@ -191,8 +193,8 @@ def ping(host):
         r = subprocess.run(["ping"] + flags + [host], capture_output=True, timeout=5, creationflags=NO_WINDOW)
     except (OSError, subprocess.SubprocessError):
         return False
-    # Windows can exit 0 for "destination unreachable", so look for a real reply
-    return r.returncode == 0 and (sys.platform != "win32" or b"TTL=" in r.stdout.upper())
+    # Windows can exit 0 for "destination unreachable", so look for a real reply. IPv6 replies have no TTL, only a time.
+    return r.returncode == 0 and (sys.platform != "win32" or bool(re.search(rb"TTL=|[=<]\d+ ?ms", r.stdout, re.I)))
 
 
 def problems(info):

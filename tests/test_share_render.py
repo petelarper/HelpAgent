@@ -1,4 +1,4 @@
-import contextlib, io, os, sys, tempfile, unittest
+import contextlib, faulthandler, io, os, subprocess, sys, tarfile, tempfile, time, unittest
 from pathlib import Path
 from unittest import mock
 
@@ -86,6 +86,177 @@ class ShareRender(unittest.TestCase):
         self.assertEqual((len(clean["name"]), clean["done"], "extra" in clean), (80, 0, False))
         with self.assertRaises(ValueError):
             hub.clean_render(dict(body, state="<b>"))
+
+
+def fake_ssh(case, code):
+    """Stand a Python script in for ssh, and forget what was learnt about computers afterwards."""
+    case.addCleanup(S.SSH.__setitem__, slice(None), list(S.SSH))
+    case.addCleanup(setattr, S, "MINE", S.MINE)
+    case.addCleanup(S.WINDOWS.clear)
+    S.SSH[:] = [sys.executable, *code]
+
+
+def temp_folder(case, **kw):
+    t = tempfile.TemporaryDirectory(ignore_cleanup_errors=True, **kw)
+    case.addCleanup(t.cleanup)
+    return Path(os.path.realpath(t.name))  # Windows may hand out a short 8.3 name
+
+
+class Windows(unittest.TestCase):
+    def test_quoting(self):
+        args = ["-o", "{out}/f_####", "-e", "{last}", "it's; a b", "{from}:{to}"]
+        self.assertEqual(S.windows_arguments(args, 0, 24), '-o "<o u t>/f_####" -e 23 "it\'s; a b" 0:24')
+        self.assertEqual(S.ps("Sam's \u2019 $x"), "'Sam''s \u2019\u2019 $x'")
+        film = ["-b", "--factory-startup", "--python-exit-code", "1", "-P", "film/edit.py", "--", "{out}", "final", "wet",
+                "frames={from}:{to}"]
+        S.powershell(S.windows_render("helpagent-render/Blender", film, 0, 360))  # raises if too long for cmd
+        with self.assertRaises(RuntimeError):
+            S.powershell("x" * 4000)
+
+    def test_only_changed_files_are_sent(self):
+        t = temp_folder(self)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(t)
+        for name in ("assets/same", "assets/grown", "assets/new", "assets/__pycache__/x"):
+            Path(name).parent.mkdir(parents=True, exist_ok=True)
+            Path(name).write_text("abc")
+            os.utime(name, (1000.9, 1000.9))
+        listing = "3|1000|assets\\same\n2|1000|assets\\grown\n3|1000|assets\\extra\n"
+        self.assertEqual(sorted(S.to_send(["assets"], listing)), ["assets/grown", "assets/new"])
+        # an unfinished copy: the last of its files that looks complete is not trusted, and goes first
+        broken = "3|1000|assets\\same\n3|1000|assets\\grown\n?assets/same\n?assets/grown\n?assets/new\n"
+        self.assertEqual(S.to_send(["assets"], broken), ["assets/grown", "assets/new"])
+
+    def test_a_cut_off_copy_back_raises(self):
+        t = temp_folder(self)
+        whole = io.BytesIO()
+        with tarfile.open(fileobj=whole, mode="w") as tar:
+            info = tarfile.TarInfo("./frame.png")
+            info.size = 5000
+            tar.addfile(info, io.BytesIO(b"x" * 5000))
+        send = "import sys; sys.stdout.buffer.write(open(%r, 'rb').read()); sys.exit(int(%r))"
+        for name, data, code, ok in (("whole", whole.getvalue(), 0, True), ("cut", whole.getvalue()[:2000], 0, False),
+                                     ("dropped", whole.getvalue(), 255, False), ("empty", b"", 0, False)):
+            (t / name).write_bytes(data)
+            fake_ssh(self, ["-c", send % (str(t / name), code)])
+            if ok:
+                S.fetch("pc", "x", t / "out")
+                self.assertEqual((t / "out" / "frame.png").stat().st_size, 5000)
+            else:
+                with self.assertRaises(RuntimeError, msg=name):
+                    S.fetch("pc", "x", t / ("out-" + name))
+
+    def test_detection(self):
+        answer = ("import sys\nif sys.argv[-1] == 'uname':\n    print(%r)\n    sys.exit(%d)\nprint('Blender 5.0.1')")
+        for says, code, windows in (("Darwin", 0, False), ("Linux\r", 0, False), ("MINGW64_NT-10.0", 0, True),
+                                    ("'uname' is not recognized", 1, True)):
+            fake_ssh(self, ["-c", answer % (says, code)])
+            S.WINDOWS.clear()
+            self.assertEqual(S.version("pc"), "Blender 5.0.1")
+            self.assertEqual("pc" in S.WINDOWS, windows, says)
+        fake_ssh(self, ["-c", answer % ("", 255)])
+        S.WINDOWS.clear()
+        with self.assertRaises(SystemExit):
+            S.version("pc")
+        self.assertFalse(S.WINDOWS)
+
+
+# Windows SSH runs "cmd.exe /c COMMAND" in the home folder. This does the same here, with another home folder.
+SHIM = r"""
+import os, subprocess, sys
+env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}  # CI's PowerShell 7 would confuse 5.1
+env.update(USERPROFILE=HOME, PATH=os.path.join(env["SYSTEMROOT"], "System32") + os.pathsep + env["PATH"])
+command = sys.argv[sys.argv.index("--") + 2]
+sys.exit(subprocess.call('cmd.exe /c "%s"' % command, cwd=HOME, env=env, stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr))
+"""
+
+# Stands in for Blender: fake.py OUT FROM TO WHAT
+BLENDER = r"""
+import os, sys, time
+out, a, b, what = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+print("on stdout", flush=True)
+print("on stderr", file=sys.stderr, flush=True)
+if what == "fail":
+    sys.exit(3)
+if what == "wait":
+    with open("pid", "w") as f:
+        f.write(str(os.getpid()))
+    time.sleep(300)
+for n in range(a, b):
+    open(os.path.join(out, "f%d.png" % n), "w").write("x")
+open(os.path.join(out, "what.txt"), "w", encoding="utf-8").write(what)
+"""
+
+
+@unittest.skipUnless(sys.platform == "win32", "needs cmd.exe and PowerShell")
+class OnWindows(unittest.TestCase):
+    folder = "helpagent-render/p"
+
+    def setUp(self):
+        faulthandler.dump_traceback_later(240, exit=True)  # a hang fails the run, never stalls it
+        self.addCleanup(faulthandler.cancel_dump_traceback_later)
+        self.home = temp_folder(self, prefix="sam's home ")
+        self.shim = temp_folder(self) / "shim.py"
+        self.shim.write_text("HOME = %r\n%s" % (str(self.home), SHIM))
+        fake_ssh(self, [str(self.shim)])
+        S.WINDOWS.add("pc")
+        sshd = mock.patch.object(S, "SSHD", "python*")  # the shim
+        sshd.start()
+        self.addCleanup(sshd.stop)
+        patch = mock.patch.object(S, "find_blender", lambda: "$B=%s;" % S.ps(sys.executable))
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.project = self.home / self.folder
+        self.project.mkdir(parents=True)
+        (self.project / "fake.py").write_text(BLENDER)
+
+    def test_render_and_copy_back(self):
+        what = "it's \u2019quoted\u2019 $x; a & b"
+        part = temp_folder(self) / "0-2"
+        S.render("pc", self.folder, ["fake.py", "{out}", "{from}", "{to}", what], 0, 2, part)
+        self.assertEqual(sorted(f.name for f in part.iterdir()), ["f0.png", "f1.png", "what.txt"])
+        self.assertEqual((part / "what.txt").read_text(encoding="utf-8"), what)
+        self.assertFalse((self.project / ".share" / "0-2").exists())
+
+    def test_exit_code_and_log_come_back(self):
+        r = S.shell("pc", S.windows_render(self.folder, ["fake.py", "{out}", "0", "2", "fail"], 0, 2))
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn("on stdout", r.stdout)
+        self.assertIn("on stderr", r.stdout)
+
+    def test_lost_connection_stops_blender(self):
+        command = S.powershell(S.windows_render(self.folder, ["fake.py", "{out}", "0", "2", "wait"], 0, 2))
+        p = subprocess.Popen([*S.ssh_to("pc"), command], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        pid, end = self.project / "pid", time.time() + 90
+        while not (pid.exists() and pid.read_text()) and p.poll() is None and time.time() < end:
+            time.sleep(.2)
+        self.assertIsNone(p.poll(), "it ended with the connection still open")
+        number = pid.read_text()
+        running = lambda: number in subprocess.run(["tasklist", "/FI", "PID eq " + number, "/NH"], capture_output=True, text=True).stdout
+        self.assertTrue(running())
+        p.kill()  # like Windows SSH: only this one process ends
+        p.wait()
+        end = time.time() + 30
+        while running() and time.time() < end:
+            time.sleep(.2)
+        self.assertFalse(running())
+
+    def test_copy_there_and_back(self):
+        here = temp_folder(self)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(here)
+        for name in ("assets/a b/one.bin", "assets/two.bin", "film/x.py"):
+            Path(name).parent.mkdir(parents=True, exist_ok=True)
+            Path(name).write_bytes(os.urandom(100000))
+        sync = ["assets", "film/x.py"]
+        self.assertEqual(sorted(S.send("pc", sync, self.folder)), ["assets/a b/one.bin", "assets/two.bin", "film/x.py"])
+        self.assertEqual((self.project / "assets/a b/one.bin").read_bytes(), Path("assets/a b/one.bin").read_bytes())
+        self.assertFalse((self.project / S.NOTE).exists())
+        self.assertEqual(S.send("pc", sync, self.folder), [])
+        Path("film/x.py").write_text("changed")
+        self.assertEqual(S.send("pc", sync, self.folder), ["film/x.py"])
+        S.fetch("pc", self.folder + "/assets", here / "back")
+        self.assertEqual((here / "back/a b/one.bin").read_bytes(), Path("assets/a b/one.bin").read_bytes())
 
 
 if __name__ == "__main__":
