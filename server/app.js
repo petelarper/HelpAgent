@@ -356,6 +356,7 @@ let termMode = "shell";
 
 function terminalPage() {
   const note = el("p", { className: "dim small" }), screenNote = el("p", { className: "dim small" }), img = el("img", { className: "screen", alt: "Screen of the computer", hidden: true });
+  const vncBox = el("div", { id: "vnc", className: "vnc", hidden: true }), login = el("form", { className: "row", hidden: true });
   const shellBox = el("div", {}), screenBox = el("div", { hidden: true });
   const seg = el("div", { className: "seg" });
   const setMode = m => { termMode = m; for (const b of seg.children) b.classList.toggle("on", b.dataset.m === m); shellBox.hidden = m !== "shell"; screenBox.hidden = m !== "screen"; if (m === "shell") fitSoon(); };
@@ -364,14 +365,14 @@ function terminalPage() {
   const updateNote = () => {
     const c = dev(current), live = terminal && terminal.sid;
     note.textContent = live ? "Connected to " + (dev(terminal.id) || {}).name + "." : c ? "You will be asked for your key passphrase after you open a shell on " + c.name + "." : "";
-    screenNote.textContent = c && !c.screen ? "Screen view is off for " + c.name + ". Turn it on in Settings first." : "A snapshot every couple of seconds, not live control. Needs an open shell.";
+    screenNote.textContent = c && !c.screen ? "Screen view is off for " + c.name + ". Turn it on in Settings first." : "Show screen is a snapshot every couple of seconds. Control screen is live, Mac only. Both need an open shell.";
   };
   shellBox.append(card("", el("div", { className: "row", style: "margin-bottom:12px" }, btn("Open shell", () => startTerminal(current).then(updateNote), "primary", "terminal"), btn("Close", () => { stopTerminal(); updateNote(); }), note), termHost));
-  screenBox.append(card("", el("div", { className: "row", style: "margin-bottom:12px" }, btn("Show screen", () => startScreen(img, screenNote), "primary", "screen"), btn("Stop", () => stopScreen(img)), screenNote), img));
+  screenBox.append(card("", el("div", { className: "row", style: "margin-bottom:12px" }, btn("Show screen", () => startScreen(img, screenNote), "primary", "screen"), btn("Control screen", () => startControl(img, vncBox, login, screenNote), "", "screen"), btn("Stop", () => stopScreen(img)), screenNote), login, img, vncBox));
   const root = el("div", { className: "page" }, pageHead("Shell", "Type commands on the computer, or look at its screen.", pick, seg), shellBox, screenBox);
   img.id = "screen";
   setMode(termMode); updateNote();
-  return { root, update: updateNote, leave: () => termHost.remove() };
+  return { root, update: updateNote, leave: () => { stopControl(); termHost.remove(); } };
 }
 const fitSoon = () => requestAnimationFrame(() => terminal && terminal.fit && terminal.fit());
 
@@ -429,7 +430,42 @@ async function startScreen(img, note) {
   };
   tick(); screenTimer = setInterval(tick, 2500);
 }
+let rfb = null, controlTry = 0;
+function stopControl() {
+  controlTry++;
+  if (rfb) rfb.disconnect();
+  rfb = null;
+  if ($("vnc")) $("vnc").hidden = true;
+}
+async function startControl(img, box, login, note) {
+  stopScreen(img);
+  login.hidden = true;
+  if (!terminal || !terminal.sid) { note.textContent = "Open a shell first."; return; }
+  const { sid, id } = terminal, mine = controlTry;
+  note.textContent = "Connecting…";
+  let RFB;
+  try { RFB = (await import("/novnc/core/rfb.js")).default; }
+  catch { note.textContent = "The VNC viewer is not installed on the server. Run server/setup.sh."; return; }
+  if (mine !== controlTry) return;
+  box.hidden = false; box.replaceChildren();
+  const me = rfb = new RFB(box, location.origin.replace(/^http/, "ws") + "/api/vnc?sid=" + encodeURIComponent(sid));
+  me.scaleViewport = true;
+  me.addEventListener("connect", () => { note.textContent = "You are controlling the screen."; me.focus(); });
+  me.addEventListener("disconnect", () => {
+    if (rfb !== me) return;
+    rfb = null; box.hidden = true; login.hidden = true;
+    note.textContent = "Disconnected. Check that the shell is open and Screen Sharing is on, on that Mac.";
+  });
+  me.addEventListener("credentialsrequired", () => {
+    const user = el("input", { type: "text", placeholder: "Mac user name", autocomplete: "off", value: dev(id)?.report?.user || "" }), pass = el("input", { type: "password", placeholder: "Mac password", autocomplete: "off" });
+    login.replaceChildren(user, pass, el("button", { className: "btn primary", type: "submit" }, "Sign in"));
+    login.onsubmit = e => { e.preventDefault(); login.hidden = true; me.sendCredentials({ username: user.value, password: pass.value }); login.replaceChildren(); };
+    login.hidden = false; note.textContent = "Sign in with an account on that Mac.";
+    (user.value ? pass : user).focus();
+  });
+}
 function stopScreen(img = $("screen")) {
+  stopControl();
   clearInterval(screenTimer); screenTimer = null;
   if (!img) return;
   if (img.src) URL.revokeObjectURL(img.src);
@@ -633,7 +669,7 @@ function settingsPage() {
     body.replaceChildren(el("div", { className: "cols" },
       card("General", field("Name", name), field("Notes", notes)),
       card("Access", el("label", { className: "switch" }, el("span", { className: "t" }, "Allow shell access", el("small", { textContent: "Lets you open a terminal and browse files." })), shell),
-        el("label", { className: "switch" }, el("span", { className: "t" }, "Allow screen view", el("small", { textContent: "Off by default. Takes a snapshot of their screen while you have a shell open." })), screenOn)),
+        el("label", { className: "switch" }, el("span", { className: "t" }, "Allow screen view", el("small", { textContent: "Off by default. Lets you see their screen, and on a Mac control it, while you have a shell open." })), screenOn)),
       card("Other devices this computer checks", gear, el("div", { className: "row", style: "margin-top:12px" }, btn("Add device", () => addGear(), "sm", "plus")))),
       el("div", { className: "row", style: "margin-top:16px;justify-content:space-between" },
         btn("Remove computer", async () => { if (await ask("Remove " + c.name + "?", "It will disappear from the console.", { ok: "Remove", danger: true })) { await send({ id: c.id, do: "remove" }, "Removed."); current = ""; goto("#/devices"); } }, "danger", "trash"),

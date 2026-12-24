@@ -33,3 +33,4 @@ node_modules/
 server/xterm.js
 server/xterm.css
 server/addon-fit.js
+server/novnc/

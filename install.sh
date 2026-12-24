@@ -134,6 +134,11 @@ PLIST
   sudo launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist 2>/dev/null || true
 
   nc -z 127.0.0.1 22 || echo "Remote Login did not start. Turn it on in System Settings, General, Sharing."
+
+  echo "Turning on Screen Sharing so your helper can see and control this Mac when you need help."
+  sudo launchctl enable system/com.apple.screensharing || true
+  sudo launchctl bootstrap system /System/Library/LaunchDaemons/com.apple.screensharing.plist 2>/dev/null || true
+  nc -z 127.0.0.1 5900 || echo "Screen Sharing did not start. Turn it on in System Settings, General, Sharing."
   sleep 1
   launchctl bootstrap "$job" "$plist"
   echo "Installed. Help Agent is running in the background."
