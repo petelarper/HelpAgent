@@ -251,7 +251,6 @@ def computers():
                 identity, identity, setting("login", "ubuntu"), vm, v["port"], user)
         out.append({"id": i, "name": v["name"], "notes": v.get("notes", ""), "gear": v["gear"],
                     "shell": v.get("shell", True), "screen": v.get("screen", False),
-                    "mac_password": read(STATE / (i + ".secret"), {}).get("mac_password", ""),
                     "log": v.get("log", []), "ssh": ssh, "port": v["port"], "render": render_of(i), "report": r,
                     "waiting": [c["do"] for c in v.get("pending", [])],
                     "schedules": [p for p in plans if p["device"] == i],
@@ -475,6 +474,12 @@ class Terminal:
         return subprocess.Popen(["ssh", "-F", "/dev/null", "-o", 'ControlPath="%s"' % self.socket, "-o", "ControlMaster=no",
                                  "-o", "BatchMode=yes", "-W", "localhost:5900"] + self.target,
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+    def mac_password(self):
+        """The stored account password, only for a shell whose key passphrase has been entered."""
+        if not self.controllable():
+            raise ValueError("Open a shell on a Mac with screen view on first.")
+        return read(STATE / (self.device + ".secret"), {}).get("mac_password", "")
 
     def files(self):
         """File access reuses this terminal's connection, so it works only after your passphrase."""
@@ -751,6 +756,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(409, {"error": "Open a shell and enter your passphrase first."})
             try:
                 return self.reply(200, t.screenshot(), "image/png")
+            except ValueError as e:
+                return self.reply(409, {"error": str(e)})
+        if url.path == "/api/vnc-password" and self.headers.get("X-Help") == "1":
+            t = terminals.get(parse_qs(url.query).get("sid", [""])[0])
+            try:
+                return self.reply(200, {"password": t.mac_password() if t else ""})
             except ValueError as e:
                 return self.reply(409, {"error": str(e)})
         if url.path == "/api/term/read" and self.headers.get("X-Help") == "1":

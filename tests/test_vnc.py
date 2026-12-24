@@ -52,19 +52,19 @@ class Vnc(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         got.close()
 
-    def test_secret_stored_and_returned_by_computers(self):
-        """What install.sh sends to /api/secret is what the console hands the VNC sign-in."""
+    def test_password_only_after_the_passphrase(self):
+        """Listing computers never includes it; only a shell that got past the passphrase does."""
         import hub
         with tempfile.TemporaryDirectory() as d, mock.patch.object(hub, "STATE", Path(d)):
-            hub.save_devices({"a1": {"name": "A Mac", "token": "x", "port": 22001, "gear": []}})
+            hub.save_devices({"a1": {"name": "A Mac", "token": "x", "port": 22001, "gear": [], "screen": True}})
             hub.write(hub.STATE / "a1.secret", json.dumps({"mac_password": "hunter2"}), 0o600)
-            self.assertEqual(hub.computers()[0]["mac_password"], "hunter2")
-
-    def test_no_secret_yet_is_blank(self):
-        import hub
-        with tempfile.TemporaryDirectory() as d, mock.patch.object(hub, "STATE", Path(d)):
-            hub.save_devices({"a1": {"name": "A Mac", "token": "x", "port": 22001, "gear": []}})
-            self.assertEqual(hub.computers()[0]["mac_password"], "")
+            self.assertNotIn("hunter2", json.dumps(hub.computers()))
+            t = hub.Terminal.__new__(hub.Terminal)
+            t.device, t.closed, t.screen_cmd, t.socket = "a1", False, hub.MAC_SCREEN, Path(d) / "cm"
+            with self.assertRaises(ValueError):  # no control socket: the passphrase was not entered
+                t.mac_password()
+            t.socket.touch()
+            self.assertEqual(t.mac_password(), "hunter2")
 
 
 if __name__ == "__main__":
