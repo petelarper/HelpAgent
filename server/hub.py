@@ -170,6 +170,7 @@ def remove(name):
         save_devices(d)
     (STATE / (i + ".json")).unlink(missing_ok=True)
     (STATE / (i + ".render")).unlink(missing_ok=True)
+    (STATE / (i + ".secret")).unlink(missing_ok=True)
     print("Removed. An open shell connection ends when sshd is restarted.")
 
 
@@ -250,6 +251,7 @@ def computers():
                 identity, identity, setting("login", "ubuntu"), vm, v["port"], user)
         out.append({"id": i, "name": v["name"], "notes": v.get("notes", ""), "gear": v["gear"],
                     "shell": v.get("shell", True), "screen": v.get("screen", False),
+                    "mac_password": read(STATE / (i + ".secret"), {}).get("mac_password", ""),
                     "log": v.get("log", []), "ssh": ssh, "port": v["port"], "render": render_of(i), "report": r,
                     "waiting": [c["do"] for c in v.get("pending", [])],
                     "schedules": [p for p in plans if p["device"] == i],
@@ -293,6 +295,7 @@ def change(body):
             (STATE / (i + ".json")).unlink(missing_ok=True)
             (STATE / ("known_" + i)).unlink(missing_ok=True)
             (STATE / (i + ".render")).unlink(missing_ok=True)
+            (STATE / (i + ".secret")).unlink(missing_ok=True)
             history().forget(i)
         else:
             raise ValueError("Unknown action.")
@@ -849,6 +852,13 @@ class Handler(BaseHTTPRequestHandler):
                 write(STATE / (i + ".render"), json.dumps(clean_render(self.body())), 0o600)
             except (ValueError, KeyError, TypeError, AttributeError):
                 return self.reply(400, {"error": "bad progress"})
+            return self.reply(200, {})
+        if i and self.path == "/api/secret":
+            # Sent once by install.sh: the account password, so Control screen can sign in on its own.
+            try:
+                write(STATE / (i + ".secret"), json.dumps({"mac_password": str(self.body()["password"])[:200]}), 0o600)
+            except (ValueError, KeyError, TypeError, AttributeError):
+                return self.reply(400, {"error": "bad secret"})
             return self.reply(200, {})
         if not i or self.path != "/api/report":
             return self.reply(403, {"error": "forbidden"})

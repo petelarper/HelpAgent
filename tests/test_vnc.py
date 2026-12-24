@@ -1,5 +1,6 @@
-import io, os, socket, subprocess, sys, threading, unittest
+import io, json, os, socket, subprocess, sys, tempfile, threading, unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 
@@ -50,6 +51,20 @@ class Vnc(unittest.TestCase):
         thread.join(10)
         self.assertFalse(thread.is_alive())
         got.close()
+
+    def test_secret_stored_and_returned_by_computers(self):
+        """What install.sh sends to /api/secret is what the console hands the VNC sign-in."""
+        import hub
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(hub, "STATE", Path(d)):
+            hub.save_devices({"a1": {"name": "A Mac", "token": "x", "port": 22001, "gear": []}})
+            hub.write(hub.STATE / "a1.secret", json.dumps({"mac_password": "hunter2"}), 0o600)
+            self.assertEqual(hub.computers()[0]["mac_password"], "hunter2")
+
+    def test_no_secret_yet_is_blank(self):
+        import hub
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(hub, "STATE", Path(d)):
+            hub.save_devices({"a1": {"name": "A Mac", "token": "x", "port": 22001, "gear": []}})
+            self.assertEqual(hub.computers()[0]["mac_password"], "")
 
 
 if __name__ == "__main__":

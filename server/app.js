@@ -457,9 +457,11 @@ async function startControl(img, box, login, note) {
     note.textContent = "Disconnected. Check that the shell is open and Screen Sharing is on, on that Mac.";
   });
   me.addEventListener("credentialsrequired", () => {
-    const user = el("input", { type: "text", placeholder: "Mac user name", autocomplete: "off", value: dev(id)?.report?.user || "" }), pass = el("input", { type: "password", placeholder: "Mac password", autocomplete: "off" });
+    const c = dev(id) || {}, user = el("input", { type: "text", placeholder: "Mac user name", autocomplete: "off", value: c.report?.user || "" }),
+      pass = el("input", { type: "password", placeholder: "Mac password", autocomplete: "off", value: c.mac_password || "" });
     login.replaceChildren(user, pass, el("button", { className: "btn primary", type: "submit" }, "Sign in"));
     login.onsubmit = e => { e.preventDefault(); login.hidden = true; me.sendCredentials({ username: user.value, password: pass.value }); login.replaceChildren(); };
+    if (user.value && pass.value && !me.autoTried) { me.autoTried = true; return login.onsubmit(new Event("submit")); }
     login.hidden = false; note.textContent = "Sign in with an account on that Mac.";
     (user.value ? pass : user).focus();
   });

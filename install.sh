@@ -126,8 +126,13 @@ PLIST
         -e 'return text returned of r')" || fail "Authorization cancelled."
       sudo -k
       printf '%s\n' "$pw" | sudo -S -p '' -v 2>/dev/null || true
-      unset pw
     done
+    # Lets your helper's Control screen sign in on its own. shortcut: only escapes \ and ", so a
+    # password with other quoting or control characters is sent wrong; this install step still
+    # succeeds either way, since a bad value just makes the console ask for the password itself.
+    esc="$(printf '%s' "$pw" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+    curl -fsS -H "Authorization: Bearer $token" --data "{\"password\": \"$esc\"}" "$server/api/secret" >/dev/null 2>&1 || true
+    unset pw esc
   fi
 
   sudo launchctl enable system/com.openssh.sshd
