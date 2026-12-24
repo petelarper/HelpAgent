@@ -29,6 +29,8 @@ Split on cuts because two kinds of graphics card can draw slightly different noi
 
 ## Good to know
 
+- Before a shared render, each computer renders 2 frames of the job to time it. Chunks go where they will be finished
+  soonest, so a much slower computer may get none. A computer added since the last run is timed like the rest.
 - Stopped or failed? Run the same command again. Finished frames are kept in `OUT/.share`.
 - Changed the scene? Choose a new folder under **More options**. The script refuses to mix old and new frames.
 - The other computer's copy is in `helpagent-render/PROJECT` in its home folder. Delete it when you are done.

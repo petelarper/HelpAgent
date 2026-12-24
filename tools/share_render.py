@@ -12,7 +12,8 @@ part of the agent and is never sent out as an update.
 --sync    files the other computers need, relative to the project folder
 In the Blender arguments, {out} {from} {to} {last} are filled in for each chunk ({last} is to - 1).
 
-A quicker computer takes more chunks. A failed chunk goes to another computer. Run the same command to carry on after a stop.
+Each computer first renders 2 frames to time it. Chunks then go where they will be finished soonest, so quicker
+computers take more and everyone stops at about the same time. A failed chunk goes to another computer. Run the same command to carry on after a stop.
 """
 import argparse, atexit, base64, contextlib, hashlib, io, os, re, shlex, shutil, signal, subprocess, sys, tarfile
 import tempfile, threading, time
@@ -299,20 +300,70 @@ def render(host, folder, args, a, b, part):
     tmp.rename(part)
 
 
-def share(hosts, todo, work, pause=90, tell=lambda host, state, chunk: None):
-    """Each computer takes the next chunk until none are left. Returns the chunks nobody could finish."""
+def benchmark(hosts, folder, args, chunk, state):
+    """Seconds a frame on each computer, from 2 frames of the job itself, all computers at once."""
+    a, b = chunk[0], min(chunk[0] + 2, chunk[1])
+    speed = {}
+
+    def one(i, host):
+        part, start = state / ("bench-%d" % i), time.time()
+        shutil.rmtree(part, ignore_errors=True)
+        try:
+            render(host, folder, args, a, b, part)
+            # From the first file to the last leaves out loading the scene. Jobs that write only once get the whole time
+            when = [f.stat().st_mtime for f in part.rglob("*") if f.is_file()]
+            span = max(when) - min(when)
+            speed[host] = span / (b - a - 1) if b - a > 1 and span >= 1 else (time.time() - start) / (b - a)
+            print("%s: %.1f s a frame in the test" % (host, speed[host]), flush=True)
+        except Exception as e:
+            print("%s: the speed test failed: %s" % (host, e), file=sys.stderr, flush=True)
+        shutil.rmtree(part, ignore_errors=True)
+
+    threads = [threading.Thread(target=one, args=x, daemon=True) for x in enumerate(hosts)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    for h in hosts:  # one that failed the test counts as the slowest
+        speed.setdefault(h, max(speed.values(), default=1))
+    return speed
+
+
+def pick(host, todo, speed, free):
+    """The chunk host should take now, or None if the others would finish all of them sooner.
+
+    Plans the longest chunk first, each on the computer that would be done with it earliest. free: when each is free."""
+    free = dict(free)
+    for c in sorted(todo, key=lambda c: c[0] - c[1]):
+        best = min(free, key=lambda h: (free[h] + (c[1] - c[0]) * speed[h], h != host))
+        if best == host:
+            return c
+        free[best] += (c[1] - c[0]) * speed[best]
+
+
+def share(hosts, todo, work, pause=90, tell=lambda host, state, chunk: None, speed=None):
+    """Computers take chunks until none are left, by their speed. Returns the chunks nobody could finish."""
     todo, busy, ready = list(todo), [0], threading.Condition()
+    speed = speed or {}
+    due = dict.fromkeys(hosts, 0)  # when each computer in use should be free
 
     def worker(host):
         failures = 0
         while failures < 2:  # twice in a row, and this computer is out
             with ready:
-                while not todo and busy[0]:
+                while True:
+                    if not todo and not busy[0]:
+                        return
+                    now = time.time()
+                    chunk = (pick(host, todo, speed, {h: max(t, now) for h, t in due.items()}) if speed
+                             else todo[0] if todo else None)
+                    if chunk:
+                        break
                     ready.wait()  # a chunk may come back if another computer fails
-                if not todo:
-                    return
-                chunk = todo.pop(0)
+                todo.remove(chunk)
+                due[host] = now + (chunk[1] - chunk[0]) * speed.get(host, 0)
                 busy[0] += 1
+                ready.notify_all()
             start, error = time.time(), None
             tell(host, "rendering", chunk)
             try:
@@ -321,6 +372,7 @@ def share(hosts, todo, work, pause=90, tell=lambda host, state, chunk: None):
                 error = e
             with ready:
                 busy[0] -= 1
+                due[host] = 0
                 if error:
                     todo.insert(0, chunk)
                 ready.notify_all()
@@ -337,6 +389,9 @@ def share(hosts, todo, work, pause=90, tell=lambda host, state, chunk: None):
                 tell(host, "done", chunk)
                 print("%s: frames %d:%d done in %.0f s" % (host, *chunk, time.time() - start), flush=True)
         print("%s: failed twice in a row, not using it again" % host, file=sys.stderr, flush=True)
+        with ready:
+            del due[host]  # nobody should leave chunks for it
+            ready.notify_all()
 
     threads = [threading.Thread(target=worker, args=(h,), daemon=True) for h in hosts]
     for t in threads:
@@ -523,8 +578,12 @@ def main():
     if clash:
         sys.exit(clash[0])
     count = lambda cs: sum(b - a for a, b in cs)
+    speed = None
+    if len(hosts) > 1 and rest:
+        print("timing each computer on 2 frames", flush=True)
+        speed = benchmark(hosts, folder, args, rest[0], state)
     progress = Progress(Path.cwd().name, str(out), hosts, count(todo), count(todo) - count(rest))
-    left = share(hosts, rest, work, tell=progress.tell)
+    left = share(hosts, rest, work, tell=progress.tell, speed=speed)
     progress.finish("failed" if left or clash else "finished")
     if clash:
         sys.exit(clash[0])

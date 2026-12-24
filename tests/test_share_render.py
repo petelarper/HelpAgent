@@ -18,6 +18,22 @@ class ShareRender(unittest.TestCase):
         self.assertEqual(S.blender_command(["-o", "{out}/f_####", "-e", "{last}", "a; b"], 0, 24),
                          "-o \"$OUT\"'/f_####' -e 23 'a; b'")
 
+    def test_pick_by_speed(self):
+        speed, free = {"fast": 1, "slow": 10}, {"fast": 0, "slow": 0}
+        todo = [(0, 24), (24, 96), (96, 120)]
+        self.assertEqual(S.pick("fast", todo, speed, free), (24, 96))
+        self.assertIsNone(S.pick("slow", todo, speed, free))  # fast does all 120 frames before slow could do 24
+        self.assertEqual(S.pick("slow", todo, {"fast": 1, "slow": 1}, free), (24, 96))
+
+    def test_slow_computer_takes_over_when_the_fast_one_fails(self):
+        def work(host, chunk):
+            if host == "fast":
+                raise RuntimeError("broken")
+
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            left = S.share(["fast", "slow"], [(0, 24), (24, 48)], work, pause=0, speed={"fast": 1, "slow": 100})
+        self.assertEqual(left, [])
+
     def test_failed_chunks_move_to_another_computer(self):
         done = {}
 
