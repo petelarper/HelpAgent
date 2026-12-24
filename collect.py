@@ -50,6 +50,14 @@ def mac():
     return info
 
 
+def mac_free_bytes():
+    """Free space as Finder shows it, counting what macOS clears by itself when needed. None if macOS doesn't say."""
+    out = run(["osascript", "-l", "JavaScript", "-e", 'ObjC.import("Foundation"); const v = Ref(); '
+               '$.NSURL.fileURLWithPath("/").getResourceValueForKeyError('
+               'v, "NSURLVolumeAvailableCapacityForImportantUsageKey", null); ObjC.unwrap(v[0])'])
+    return int(out) if out.isdigit() and int(out) else None
+
+
 WINDOWS_SCRIPT = r"""
 $ErrorActionPreference = 'SilentlyContinue'
 $r = @{}
@@ -228,8 +236,9 @@ def problems(info):
 def report(name=""):
     info = windows() if sys.platform == "win32" else mac() if sys.platform == "darwin" else {"os": platform.system()}
     disk = shutil.disk_usage(os.environ.get("SystemDrive", "") + os.sep)
+    free = (mac_free_bytes() if sys.platform == "darwin" else None) or disk.free
     info.update(name=name or socket.gethostname().split(".")[0], checked=int(time.time()),
-                disk_free_gb=int(disk.free / 1e9), disk_total_gb=int(disk.total / 1e9))
+                disk_free_gb=int(free / 1e9), disk_total_gb=int(disk.total / 1e9))
     info["problems"] = problems(info)
     return info
 

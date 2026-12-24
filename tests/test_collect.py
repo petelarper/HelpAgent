@@ -52,6 +52,13 @@ POWER = """Power:
 """
 
 
+class MacFreeSpace(unittest.TestCase):
+    def test_reads_macos_answer_or_gives_up(self):
+        for out, want in (("167000000000", 167000000000), ("", None), ("undefined", None), ("0", None)):
+            with mock.patch.object(collect, "run", return_value=out):
+                self.assertEqual(collect.mac_free_bytes(), want)
+
+
 class Tests(unittest.TestCase):
     def setUp(self):
         collect._update_cache = (0, None)
