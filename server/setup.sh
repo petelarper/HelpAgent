@@ -49,6 +49,13 @@ fetch @xterm/xterm@5.5.0/lib/xterm.js xterm.js 1f991ac3b4b283ebf96e60ae23a00a527
 fetch @xterm/xterm@5.5.0/css/xterm.css xterm.css ba8e6985669488981ccf40c0cefe3aba80722cb6c92de7ad628b0bd717faf2b6
 fetch @xterm/addon-fit@0.10.0/lib/addon-fit.js addon-fit.js bdaefa370b1bfc42ee88d46fe6072400902a4d4b2d45cd93438dda9b23c97089
 
+# the VNC viewer for live screen control, checked the same way
+curl -fsSL https://github.com/novnc/noVNC/archive/refs/tags/v1.6.0.tar.gz -o /opt/helpagent/novnc.tgz
+echo "dcc97e758bb13c4554830c6458e4471dc7b02b2f057b66e6a5352b4ce2251a0d4cdca064d7fcd7511c18e40bfd41a1d6d58c6a7ed6bf68eaa21d37f61f51f015  /opt/helpagent/novnc.tgz" | sha512sum -c --quiet
+rm -rf /opt/helpagent/novnc && mkdir /opt/helpagent/novnc
+tar -xzf /opt/helpagent/novnc.tgz -C /opt/helpagent/novnc --no-same-owner --strip-components=1 noVNC-1.6.0/core noVNC-1.6.0/vendor
+chmod -R a+rX /opt/helpagent/novnc && rm /opt/helpagent/novnc.tgz
+
 # the key the browser terminal uses; its passphrase is never stored here
 key=/var/lib/helpagent/console_key
 if [ ! -f $key ] && [ -t 0 ]; then
@@ -180,6 +187,14 @@ server {
     client_max_body_size 64k;
     proxy_set_header X-Real-IP \$remote_addr;
     location / { proxy_pass http://127.0.0.1:8767; }
+    location = /api/vnc {
+        proxy_pass http://127.0.0.1:8767;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection upgrade;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_read_timeout 1h;
+    }
     location = /api/files/upload { client_max_body_size 200m; proxy_request_buffering off; proxy_pass http://127.0.0.1:8767; }
 }
 NGINX

@@ -6,10 +6,11 @@
   hub.py remove NAME       revoke a computer                               (sudo)
   hub.py new-code          replace the enrollment code in those commands   (sudo)
   hub.py gear NAME LABEL HOST   have that computer ping a router, printer...  (sudo)
-  hub.py password          set a new admin password                        (sudo)
+  hub.py password          set a new admin password, yours or a random one  (sudo)
   hub.py totp [off]        turn on (or off) a sign-in code from an authenticator app  (sudo)
 """
-import base64, binascii, contextlib, fcntl, hashlib, hmac, json, os, re, secrets, shutil, signal, struct, subprocess, sys
+import base64, binascii, contextlib, fcntl, getpass, hashlib, hmac, json, os, re, secrets, select, shutil, signal, socket, struct
+import subprocess, sys
 import sqlite3, tempfile, termios, threading, time
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -181,9 +182,17 @@ def gear(name, label, host):
 
 
 def password():
-    new = secrets.token_urlsafe(18)
+    new = ""
+    if sys.stdin.isatty():
+        new = getpass.getpass("New password, 12+ characters (Enter for a random one): ")
+        if new and len(new) < 12:
+            sys.exit("Too short. Nothing changed.")
+        if new and getpass.getpass("Type it again: ") != new:
+            sys.exit("Those don't match. Nothing changed.")
+    chosen = bool(new)
+    new = new or secrets.token_urlsafe(18)
     write(ETC / "admin", digest(new), 0o640)
-    print("Admin console sign-in password:", new)
+    print("Password changed." if chosen else "Admin console sign-in password: " + new)
 
 
 def totp(arg=""):
@@ -453,6 +462,17 @@ class Terminal:
         except (binascii.Error, ValueError):
             raise ValueError("The computer sent something that was not an image.")
 
+    def controllable(self):
+        """Live control: a Mac, with screen access still on, over a shell that is still open."""
+        return (not self.closed and self.socket.exists() and self.screen_cmd == MAC_SCREEN
+                and devices().get(self.device, {}).get("screen", False))
+
+    def vnc(self):
+        """A pipe to the computer's own Screen Sharing, through this terminal's connection."""
+        return subprocess.Popen(["ssh", "-F", "/dev/null", "-o", 'ControlPath="%s"' % self.socket, "-o", "ControlMaster=no",
+                                 "-o", "BatchMode=yes", "-W", "localhost:5900"] + self.target,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
     def files(self):
         """File access reuses this terminal's connection, so it works only after your passphrase."""
         if self.closed or not self.socket.exists():
@@ -495,6 +515,80 @@ class Terminal:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(self.proc.pid, signal.SIGKILL)
         self.socket.unlink(missing_ok=True)
+
+
+# ---- live screen control: a WebSocket in the browser, piped to the computer's Screen Sharing ----
+
+def ws_frame(op, data):
+    n = len(data)
+    size = (bytes([n]) if n < 126 else b"\x7e" + n.to_bytes(2, "big") if n < 65536
+            else b"\x7f" + n.to_bytes(8, "big"))
+    return bytes([128 | op]) + size + data
+
+
+def ws_read(f):
+    """One message from the browser as (opcode, data). A dropped connection reads as a close."""
+    head = f.read(2)
+    if len(head) < 2:
+        return 8, b""
+    n = head[1] & 127
+    if n >= 126:
+        n = int.from_bytes(f.read(2 if n == 126 else 8), "big")
+    if not head[1] & 128 or n > 1 << 20:
+        raise ValueError("bad frame")
+    mask, data = f.read(4), f.read(n)
+    if len(mask) < 4 or len(data) < n:
+        return 8, b""
+    key = (mask * (n // 4 + 1))[:n]
+    return head[0] & 15, (int.from_bytes(data, "big") ^ int.from_bytes(key, "big")).to_bytes(n, "big")
+
+
+def relay(conn, rfile, pipe, allowed):
+    """Copy both ways until either end closes, or allowed() says to stop."""
+    lock = threading.Lock()
+
+    def send(op, data):
+        with lock:
+            conn.sendall(ws_frame(op, data))
+
+    def outward():
+        checked = 0
+        with contextlib.suppress(OSError):
+            while True:
+                if time.time() - checked >= 2:
+                    if not allowed():
+                        break
+                    checked = time.time()
+                if select.select([pipe.stdout], [], [], 2)[0]:
+                    data = os.read(pipe.stdout.fileno(), 65536)
+                    if not data:
+                        break
+                    send(2, data)
+            send(8, b"")
+        with contextlib.suppress(OSError):
+            conn.shutdown(socket.SHUT_RDWR)  # ends the read below
+
+    thread = threading.Thread(target=outward, daemon=True)
+    thread.start()
+    try:
+        while True:
+            op, data = ws_read(rfile)
+            if op == 8:
+                break
+            if op == 9:
+                send(10, data)
+            elif op in (0, 1, 2):
+                pipe.stdin.write(data)
+                pipe.stdin.flush()
+    except (OSError, ValueError):
+        pass
+    finally:
+        pipe.kill()
+        thread.join()
+        with contextlib.suppress(OSError):
+            pipe.stdin.close()
+        pipe.stdout.close()
+        pipe.wait()
 
 
 def sweep_orphans():
@@ -592,6 +686,25 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, {}, extra=[("Set-Cookie", "ha_session=%s; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=43200"
                                     % sessions.create())])
 
+    def vnc(self, sid):
+        t, token = terminals.get(sid), self.token()
+        key = self.headers.get("Sec-WebSocket-Key", "")
+        # any website can open a WebSocket, sometimes with your cookie, so check which page is asking
+        if not key or self.headers.get("Origin") != setting("url"):
+            return self.reply(403, {"error": "forbidden"})
+        if not t or not t.controllable():
+            return self.reply(409, {"error": "Open a shell on a Mac with screen view on first."})
+        pipe = t.vnc()
+        accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
+        self.protocol_version, self.close_connection = "HTTP/1.1", True
+        self.send_response(101)
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", accept.decode())
+        self.end_headers()
+        self.connection.settimeout(None)  # a still screen sends nothing for a long time
+        relay(self.connection, self.rfile, pipe, lambda: t.controllable() and sessions.check(token))
+
     def do_GET(self):
         url = urlsplit(self.path)
         if url.path in ("/api/tunnel", "/api/keys"):
@@ -614,6 +727,12 @@ class Handler(BaseHTTPRequestHandler):
         if url.path in STATIC:
             name, kind = STATIC[url.path]
             return self.reply(200, (HERE / name).read_bytes(), kind, [("Content-Security-Policy", CSP)])
+        if url.path.startswith("/novnc/"):  # the VNC viewer library, unpacked by setup.sh
+            f = (HERE / url.path[1:]).resolve()
+            if f.suffix == ".js" and (HERE / "novnc").resolve() in f.parents and f.is_file():
+                return self.reply(200, f.read_bytes(), "text/javascript", [("Content-Security-Policy", CSP)])
+        if url.path == "/api/vnc":
+            return self.vnc(parse_qs(url.query).get("sid", [""])[0])
         if url.path == "/api/all":
             return self.reply(200, {"computers": computers(), "install": install_commands(),
                                     "commands": saved_commands(), "key": setting("key_path"),

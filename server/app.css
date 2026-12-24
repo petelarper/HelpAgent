@@ -167,6 +167,7 @@ details { margin-top:14px; } summary { cursor:pointer; color:var(--dim); font-si
 .termwrap { background:#0b0d12; border-radius:12px; padding:8px; height:min(62vh, 520px); min-height:260px; }
 .termwrap > div { height:100%; }
 .screen { width:100%; border-radius:12px; border:1px solid var(--line); display:block; }
+.vnc { height:70vh; background:#0b0d12; border-radius:12px; overflow:hidden; }
 .crumbs { display:flex; align-items:center; gap:2px; flex-wrap:wrap; }
 .file { display:flex; align-items:center; gap:12px; padding:9px 6px; border-radius:10px; transition:background .12s; }
 .file:hover { background:var(--surface2); }
