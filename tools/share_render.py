@@ -170,15 +170,21 @@ def windows_render(folder, args, a, b):
         "$D=%s;$O=Join-Path $D %s;" % (at_home(folder), ps(".share\\%d-%d" % (a, b))) +
         "if(Test-Path -LiteralPath $O){Remove-Item -LiteralPath $O -Recurse -Force};"
         '$null=New-Item -ItemType Directory -Force $O;$null=New-Item -ItemType File -Force "$O.in";' + find_blender() +
-        # keeps the computer awake, like caffeinate
-        "try{Add-Type -Name P -Namespace W -MemberDefinition '[DllImport(\"kernel32.dll\")]public static extern uint "
-        "SetThreadExecutionState(uint f);';$null=[W.P]::SetThreadExecutionState(2147483649)}catch{};"
+        "Add-Type -Name P -Namespace W -MemberDefinition '" + "".join('[DllImport("kernel32")]public static extern %s;' % f for f in (
+            "uint SetThreadExecutionState(uint f)", "IntPtr CreateJobObject(IntPtr a,IntPtr n)",
+            "bool SetInformationJobObject(IntPtr j,int c,byte[] i,int n)", "bool AssignProcessToJobObject(IntPtr j,IntPtr p)")) + "';"
+        "$null=[W.P]::SetThreadExecutionState(2147483649);"  # keeps the computer awake, like caffeinate
+        # Windows SSH kills this PowerShell when the connection drops, before it can stop Blender. In a job with
+        # KILL_ON_JOB_CLOSE (0x2000, at byte 16), everything it started ends with it.
+        "$j=[W.P]::CreateJobObject([IntPtr]::Zero,[IntPtr]::Zero);$i=New-Object byte[] 144;$i[17]=32;"
+        "if(-not([W.P]::SetInformationJobObject($j,9,$i,144) -and [W.P]::AssignProcessToJobObject($j,[IntPtr](-1))))"
+        "{throw 'Could not tie Blender to this connection.'};"
         "$A=%s.Replace(%s,$O);" % (ps(windows_arguments(args, a, b)), ps(SPOT)) +
         "$eof=[Console]::OpenStandardInput().ReadAsync((New-Object byte[] 1),0,1);"
         "$p=Start-Process -FilePath $B -ArgumentList $A -WorkingDirectory $D -NoNewWindow -PassThru "
         '-RedirectStandardInput "$O.in" -RedirectStandardOutput "$O.log" -RedirectStandardError "$O.err";'
         "$null=$p.Handle;"  # without this, ExitCode stays empty
-        "while(-not $p.WaitForExit(500)){if($eof.IsCompleted){taskkill /T /F /PID $p.Id|Out-Null;exit 1}};"
+        "while(-not $p.WaitForExit(500)){if($eof.IsCompleted){exit 1}};"
         'Get-Content -LiteralPath "$O.log","$O.err" -Tail 15|ForEach-Object{[Console]::WriteLine($_)};'
         # ssh reads only the last 8 bits, and takes 255 for a lost connection
         "$c=$p.ExitCode;if($c -and (0,255 -contains ($c -band 255))){$c=1};exit $c")
