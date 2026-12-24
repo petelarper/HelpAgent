@@ -200,6 +200,9 @@ class OnWindows(unittest.TestCase):
         self.shim.write_text("HOME = %r\n%s" % (str(self.home), SHIM))
         fake_ssh(self, [str(self.shim)])
         S.WINDOWS.add("pc")
+        sshd = mock.patch.object(S, "SSHD", "python*")  # the shim
+        sshd.start()
+        self.addCleanup(sshd.stop)
         patch = mock.patch.object(S, "find_blender", lambda: "$B=%s;" % S.ps(sys.executable))
         patch.start()
         self.addCleanup(patch.stop)
@@ -221,19 +224,22 @@ class OnWindows(unittest.TestCase):
         self.assertIn("on stdout", r.stdout)
         self.assertIn("on stderr", r.stdout)
 
-    def test_closing_stdin_stops_blender(self):
+    def test_lost_connection_stops_blender(self):
         command = S.powershell(S.windows_render(self.folder, ["fake.py", "{out}", "0", "2", "wait"], 0, 2))
-        p = subprocess.Popen([*S.ssh_to("pc"), command], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
-        self.addCleanup(subprocess.run, ["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+        p = subprocess.Popen([*S.ssh_to("pc"), command], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
         pid, end = self.project / "pid", time.time() + 90
         while not (pid.exists() and pid.read_text()) and p.poll() is None and time.time() < end:
             time.sleep(.2)
-        self.assertIsNone(p.poll(), "it ended with stdin still open")
+        self.assertIsNone(p.poll(), "it ended with the connection still open")
         number = pid.read_text()
-        p.stdin.close()
-        self.assertNotEqual(p.wait(60), 0)
-        running = subprocess.run(["tasklist", "/FI", "PID eq " + number, "/NH"], capture_output=True, text=True).stdout
-        self.assertNotIn(number, running)
+        running = lambda: number in subprocess.run(["tasklist", "/FI", "PID eq " + number, "/NH"], capture_output=True, text=True).stdout
+        self.assertTrue(running())
+        p.kill()  # like Windows SSH: only this one process ends
+        p.wait()
+        end = time.time() + 30
+        while running() and time.time() < end:
+            time.sleep(.2)
+        self.assertFalse(running())
 
     def test_copy_there_and_back(self):
         here = temp_folder(self)

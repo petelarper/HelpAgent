@@ -23,6 +23,7 @@ FIND = 'B=/Applications/Blender.app/Contents/MacOS/Blender; [ -x "$B" ] || B=ble
 SSH = ["ssh"]  # gets "-F file" when the console's computers are used
 RUNNING, STOPPING = set(), threading.Event()
 DROPPED = 255  # what ssh returns when the connection fails
+SSHD = "sshd*"  # Windows SSH's process for a connection
 WINDOWS = set()  # names of the computers that turned out to run Windows
 MINE = ""  # this Mac's Blender version, such as "5.0"
 SPOT = "<o u t>"  # stands for the output folder on Windows. The spaces make sure its argument gets quoted
@@ -113,8 +114,7 @@ def find_blender():
 def shell(host, script):
     """Run a script here or on another computer: sh, or PowerShell on Windows.
 
-    -tt makes a dropped connection stop Blender on a Mac. On Windows it garbles the output, so there stdin stays open
-    instead, and the render script stops Blender when it closes."""
+    -tt makes a dropped connection stop Blender on a Mac. On Windows it garbles the output, so windows_render sees to that."""
     windows = host in WINDOWS
     if host == "here":
         args = ["sh", "-c", script]
@@ -122,17 +122,14 @@ def shell(host, script):
         args = ssh_to(host, *([] if windows else ["-tt"])) + [powershell(script) if windows else "sh -c " + shlex.quote(script)]
     if STOPPING.is_set():
         raise RuntimeError("stopping")
-    p = subprocess.Popen(args, stdin=subprocess.PIPE if windows else subprocess.DEVNULL, stdout=subprocess.PIPE,
-                         stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", start_new_session=True)
+    p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         encoding="utf-8", errors="replace", start_new_session=True)
     RUNNING.add(p)
     try:
-        text = p.stdout.read()  # not communicate(), which closes stdin at once
-        return subprocess.CompletedProcess(args, p.wait(), text)
+        text = p.communicate()[0]
+        return subprocess.CompletedProcess(args, p.returncode, text)
     finally:
         RUNNING.discard(p)
-        p.stdout.close()
-        if p.stdin:
-            p.stdin.close()
 
 
 def rsync(*args):
@@ -163,28 +160,27 @@ def windows_arguments(args, a, b):
 
 
 def windows_render(folder, args, a, b):
-    """PowerShell that renders one chunk. It stops Blender when stdin closes: the Mac stopped, or the connection did.
-
-    Blender gets an empty file as its stdin, because it can hang on a pipe that something else is reading."""
+    """PowerShell that renders one chunk. When the Mac stops or the connection drops, Windows SSH ends its own process for
+    this connection but nothing that it started, and stdin never closes. So this watches that process, and stops Blender."""
     return (
         "$D=%s;$O=Join-Path $D %s;" % (at_home(folder), ps(".share\\%d-%d" % (a, b))) +
         "if(Test-Path -LiteralPath $O){Remove-Item -LiteralPath $O -Recurse -Force};"
-        '$null=New-Item -ItemType Directory -Force $O;$null=New-Item -ItemType File -Force "$O.in";' + find_blender() +
+        '$null=New-Item -ItemType Directory -Force $O;' + find_blender() +
         "Add-Type -Name P -Namespace W -MemberDefinition '" + "".join('[DllImport("kernel32")]public static extern %s;' % f for f in (
             "uint SetThreadExecutionState(uint f)", "IntPtr CreateJobObject(IntPtr a,IntPtr n)",
             "bool SetInformationJobObject(IntPtr j,int c,byte[] i,int n)", "bool AssignProcessToJobObject(IntPtr j,IntPtr p)")) + "';"
         "$null=[W.P]::SetThreadExecutionState(2147483649);"  # keeps the computer awake, like caffeinate
-        # Windows SSH kills this PowerShell when the connection drops, before it can stop Blender. In a job with
-        # KILL_ON_JOB_CLOSE (0x2000, at byte 16), everything it started ends with it.
+        "$s=$PID;do{$w=Get-CimInstance Win32_Process -Filter \"ProcessId=$s\";$s=$w.ParentProcessId}"
+        "while($w -and $w.Name -notlike '%s');if(-not $w){throw 'Not started by SSH.'};$s=$w.ProcessId;" % SSHD +
+        # In a job with KILL_ON_JOB_CLOSE (0x2000, at byte 16), Blender ends when this PowerShell does, however that happens
         "$j=[W.P]::CreateJobObject([IntPtr]::Zero,[IntPtr]::Zero);$i=New-Object byte[] 144;$i[17]=32;"
         "if(-not([W.P]::SetInformationJobObject($j,9,$i,144) -and [W.P]::AssignProcessToJobObject($j,[IntPtr](-1))))"
         "{throw 'Could not tie Blender to this connection.'};"
         "$A=%s.Replace(%s,$O);" % (ps(windows_arguments(args, a, b)), ps(SPOT)) +
-        "$eof=[Console]::OpenStandardInput().ReadAsync((New-Object byte[] 1),0,1);"
         "$p=Start-Process -FilePath $B -ArgumentList $A -WorkingDirectory $D -NoNewWindow -PassThru "
-        '-RedirectStandardInput "$O.in" -RedirectStandardOutput "$O.log" -RedirectStandardError "$O.err";'
+        '-RedirectStandardOutput "$O.log" -RedirectStandardError "$O.err";'
         "$null=$p.Handle;"  # without this, ExitCode stays empty
-        "while(-not $p.WaitForExit(500)){if($eof.IsCompleted){exit 1}};"
+        "while(-not $p.WaitForExit(500)){if(-not(Get-Process -Id $s -ErrorAction SilentlyContinue)){exit 1}};"
         'Get-Content -LiteralPath "$O.log","$O.err" -Tail 15|ForEach-Object{[Console]::WriteLine($_)};'
         # ssh reads only the last 8 bits, and takes 255 for a lost connection
         "$c=$p.ExitCode;if($c -and (0,255 -contains ($c -band 255))){$c=1};exit $c")
