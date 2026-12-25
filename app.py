@@ -163,8 +163,35 @@ def action_command(action):
     return None
 
 
+# Arguments: the login item, the data folder, the app. Remote Login and Screen Sharing stay on:
+# turning them off needs an administrator password.
+UNINSTALL_MAC = 'launchctl bootout "gui/$(id -u)/local.helpagent"; rm -rf "$1" "$2" "$3"'
+
+
+def uninstall():
+    '''Remove Help Agent from this Mac and from the console. Blender stays.'''
+    bundle = Path(sys.executable).parents[2]
+    if sys.platform != "darwin" or not FROZEN or bundle.name != "HelpAgent.app":
+        return
+    keys = set(call("/api/keys")["admin_keys"].splitlines()) - {""}
+    call("/api/uninstalled", {})  # first: if the server can't be reached, nothing is removed
+    authorized = Path.home() / ".ssh" / "authorized_keys"
+    try:
+        kept = [line for line in authorized.read_text().splitlines() if line not in keys]
+        authorized.write_text("".join(line + "\n" for line in kept))
+    except OSError as e:
+        print("Could not remove the helper's SSH keys:", e)
+    plist = Path.home() / "Library" / "LaunchAgents" / "local.helpagent.plist"
+    # its own session, so it outlives this process being stopped
+    subprocess.Popen(["sh", "-c", UNINSTALL_MAC, "sh", str(plist), str(DATA), str(bundle)],
+                     stdin=subprocess.DEVNULL, start_new_session=True)
+    sys.exit(0)  # a clean exit is not restarted
+
+
 def act(action):
     global blender_job
+    if action.get("do") == "uninstall":
+        return uninstall()
     if action.get("do") == "update":
         auto_update()  # the main loop restarts onto it
         return
@@ -207,7 +234,8 @@ def report(gear):
             item.update({k: v for k, v in (found or {}).items() if k in ("supplies", "state") and v is not None})
         items.append(item)
     info.update(version=VERSION, user=getuser(), gear=items, internet=collect.internet_ok(),
-                blender=blender_state())
+                blender=blender_state(),
+                uninstall=FROZEN and sys.platform == "darwin")
     info["problems"] = info.get("problems", []) + gear_problems(info)
     return call("/api/report", info)
 

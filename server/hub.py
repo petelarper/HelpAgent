@@ -286,7 +286,7 @@ def change(body):
             v.update(name=name, notes=str(body.get("notes", ""))[:2000], gear=gear_list, shell=bool(body["shell"]),
                      screen=bool(body.get("screen", False)))
             note(v, "Settings saved")
-        elif do in ("message", "restart", "update") or do in FIXES:
+        elif do in ("message", "restart", "update", "uninstall") or do in FIXES:
             command = {"do": do}
             if do == "message":
                 command["text"] = str(body.get("text", "")).strip()[:500]
@@ -296,7 +296,7 @@ def change(body):
                 raise ValueError("Several actions are already waiting for this computer.")
             v.setdefault("pending", []).append(command)
             note(v, dict(FIXES, message="Message: " + command.get("text", ""), restart="Restart requested",
-                         update="Update check requested")[do])
+                         update="Update check requested", uninstall="Uninstall requested")[do])
         elif do == "remove":
             del d[i]
             (STATE / (i + ".json")).unlink(missing_ok=True)
@@ -868,6 +868,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith(("/api/device", "/api/term/", "/api/files", "/api/commands", "/api/schedule", "/api/logout")):
             return self.console_post(self.path)
         i, v = self.device()
+        if i and self.path == "/api/uninstalled":
+            change({"id": i, "do": "remove"})  # its token only reaches its own record
+            return self.reply(200, {})
         if i and self.path == "/api/render":
             try:
                 write(STATE / (i + ".render"), json.dumps(clean_render(self.body())), 0o600)

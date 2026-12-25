@@ -689,6 +689,8 @@ function settingsPage() {
         el("label", { className: "switch" }, el("span", { className: "t" }, "Allow screen view", el("small", { textContent: "Off by default. Lets you see their screen, and on a Mac control it, while you have a shell open." })), screenOn)),
       card("Other devices this computer checks", gear, el("div", { className: "row", style: "margin-top:16px" }, btn("Add device", () => addGear(), "sm", "plus")))),
       el("div", { className: "row", style: "margin-top:16px;justify-content:space-between" },
+        // only a Mac agent new enough to remove itself reports this
+        c.report.uninstall ? btn("Uninstall Help Agent", async () => { if (await ask("Uninstall Help Agent from " + c.name + "?", "It removes itself and leaves the console. Remote Login, Screen Sharing and Blender are left as they are.", { ok: "Uninstall", danger: true })) send({ id: c.id, do: "uninstall" }, "Queued for " + c.name); }, "danger", "trash") : "",
         btn("Remove computer", async () => { if (await ask("Remove " + c.name + "?", "It will disappear from the console.", { ok: "Remove", danger: true })) { await send({ id: c.id, do: "remove" }, "Removed"); current = ""; goto("#/devices"); } }, "danger", "trash"),
         btn("Save changes", save, "primary", "check")));
   };

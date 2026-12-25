@@ -49,6 +49,35 @@ class FixTests(unittest.TestCase):
     def test_blender_scripts_survive_quoting(self):
         self.assertNotIn('"', app.BLENDER_PS)
 
+    @unittest.skipIf(sys.platform == "win32", "runs sh")
+    def test_uninstall_removes_only_help_agent(self):
+        home = Path(tempfile.mkdtemp())
+        bundle = home / "Applications" / "HelpAgent.app"
+        data, plist = home / "data", home / "Library" / "LaunchAgents" / "local.helpagent.plist"
+        keys = home / ".ssh" / "authorized_keys"
+        for folder in (bundle / "Contents" / "MacOS", data, plist.parent, keys.parent, home / "bin"):
+            folder.mkdir(parents=True)
+        plist.write_text("x")
+        keys.write_text("ssh-ed25519 MINE\nssh-ed25519 HELPER\n")
+        for name in ("launchctl",):  # a stand-in: nothing real is stopped
+            (home / "bin" / name).write_text("#!/bin/sh\n")
+            (home / "bin" / name).chmod(0o755)
+        jobs, popen = [], app.subprocess.Popen
+        server = mock.Mock(return_value={"admin_keys": "ssh-ed25519 HELPER"})
+        with mock.patch.object(sys, "platform", "darwin"), mock.patch.object(app, "FROZEN", True), \
+                mock.patch.object(app, "DATA", data), mock.patch.object(app, "call", server), \
+                mock.patch.object(app.Path, "home", return_value=home), \
+                mock.patch.object(sys, "executable", str(bundle / "Contents" / "MacOS" / "HelpAgent")), \
+                mock.patch.dict(os.environ, PATH=str(home / "bin") + os.pathsep + os.environ["PATH"]), \
+                mock.patch.object(app.subprocess, "Popen", lambda *a, **k: jobs.append(popen(*a, **k))):
+            with self.assertRaises(SystemExit):
+                app.act({"do": "uninstall"})
+            jobs[0].wait(10)
+        self.assertEqual(keys.read_text(), "ssh-ed25519 MINE\n")
+        self.assertFalse(bundle.exists() or data.exists() or plist.exists())
+        self.assertTrue(bundle.parent.exists())
+        server.assert_any_call("/api/uninstalled", {})
+
     def test_garbage_returns_none(self):
         for platform in ("darwin", "win32"):
             with mock.patch.object(sys, "platform", platform):
