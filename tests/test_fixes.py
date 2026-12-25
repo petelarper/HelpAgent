@@ -7,9 +7,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import app  # noqa: E402
 
 # expected first program for each fix, per platform
-MAC = {"install_updates": "open", "clean_disk": "osascript", "clear_print_jobs": "cancel", "restart_printing": "sh"}
+MAC = {"install_updates": "open", "clean_disk": "osascript", "clear_print_jobs": "cancel", "restart_printing": "sh", "install_blender": "sh"}
 WIN = {"install_updates": "usoclient", "clean_disk": "powershell", "clear_print_jobs": "powershell",
-       "restart_printing": "powershell"}
+       "restart_printing": "powershell", "install_blender": "powershell"}
 
 
 class FixTests(unittest.TestCase):
@@ -39,6 +39,15 @@ class FixTests(unittest.TestCase):
     def test_fixes_ignore_text_from_server(self):
         with mock.patch.object(sys, "platform", "darwin"):
             self.assertEqual(app.action_command({"do": "clean_disk", "text": "rm -rf /"})[0], "osascript")
+
+    def test_blender_is_not_installed_twice(self):
+        with mock.patch.object(app, "blender_state", return_value="installing"), \
+                mock.patch.object(app.subprocess, "Popen") as popen:
+            app.act({"do": "install_blender"})
+        popen.assert_not_called()
+
+    def test_blender_scripts_survive_quoting(self):
+        self.assertNotIn('"', app.BLENDER_PS)
 
     def test_garbage_returns_none(self):
         for platform in ("darwin", "win32"):

@@ -23,6 +23,8 @@ VERSION = (HERE / "version.txt").read_text().strip()
 PORT = int(os.environ.get("PORT", "8766"))   # only used so that one copy runs at a time
 INTERVAL = int(os.environ.get("HELPAGENT_INTERVAL", "60"))
 tunnel = None
+BLENDER_APP = Path("/Applications/Blender.app")
+blender_job = None
 
 
 # ---- your server ----
@@ -64,6 +66,64 @@ CLEAR_JOBS_PS = "Get-Printer | ForEach-Object { Get-PrintJob -PrinterName $_.Nam
 RESTART_PRINTING_MAC = "lpstat -p | awk '/^printer/{print $2}' | xargs -n1 cupsenable"
 
 
+# The same pinned downloads as install.sh and install.ps1. A Blender already here is never replaced.
+BLENDER_MAC = '''set -e
+app=/Applications/Blender.app part=/Applications/.Blender.partial
+[ "$(uname -m)" = arm64 ]
+[ ! -e "$app" ]
+work="$(mktemp -d)"
+trap 'hdiutil detach "$work/m" -quiet -force >/dev/null 2>&1 || true; rm -rf "$work" "$part"' EXIT
+curl -fsSL https://download.blender.org/release/Blender5.0/blender-5.0.1-macos-arm64.dmg -o "$work/blender.dmg"
+[ "$(shasum -a 256 "$work/blender.dmg" | cut -d " " -f 1)" = 102a81ddee5346c96339c6a529069a2d52df05f330eb9bfd431c8dd79fb4afb6 ]
+hdiutil attach "$work/blender.dmg" -nobrowse -readonly -quiet -mountpoint "$work/m"
+rm -rf "$part"
+cp -R "$work/m/Blender.app" "$part"
+[ ! -e "$app" ]
+mv "$part" "$app"
+'''
+# The agent is not an administrator, so msiexec /a only unpacks the files, into the user's own folder.
+# No double quotes in here: they do not survive the trip to powershell.
+BLENDER_PS = r'''$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+if ([Environment]::GetEnvironmentVariable('PROCESSOR_ARCHITECTURE', 'Machine') -ne 'AMD64') { throw 'Wrong processor' }
+$base = Join-Path $env:LOCALAPPDATA 'Programs\Blender Foundation'
+$work = Join-Path $env:TEMP ('blender-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force $work, $base | Out-Null
+try {
+  $msi = Join-Path $work 'blender.msi'
+  Invoke-WebRequest -UseBasicParsing 'https://download.blender.org/release/Blender5.0/blender-5.0.1-windows-x64.msi' -OutFile $msi
+  if ((Get-FileHash $msi -Algorithm SHA256).Hash -ne '651c29a8b99be806768d6fb949505d280543bd6904b5c4aa1367306b9d9702bc') { throw 'Damaged download' }
+  $out = Join-Path $work 'out'
+  $q = [char]34
+  $unpack = Start-Process msiexec.exe -ArgumentList ('/a ' + $q + $msi + $q + ' /qn TARGETDIR=' + $q + $out + $q) -Wait -PassThru
+  $exe = Get-ChildItem $out -Recurse -Filter blender.exe | Select-Object -First 1
+  if ($unpack.ExitCode -ne 0 -or -not $exe) { throw 'Could not unpack Blender' }
+  $dest = Join-Path $base 'Blender 5.0'
+  if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
+  Move-Item $exe.DirectoryName $dest
+} finally {
+  Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
+}'''
+
+
+def blender_state():
+    '''For the console: installed, installing, failed, missing, or other (a different version on a Mac).'''
+    if blender_job and blender_job.poll() is None:
+        return "installing"
+    if sys.platform == "win32":
+        roots = [os.environ.get("ProgramFiles"), os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs")]
+        if any(r and (Path(r) / "Blender Foundation" / "Blender 5.0" / "blender.exe").exists() for r in roots):
+            return "installed"
+    elif BLENDER_APP.exists():
+        try:
+            found = plistlib.loads((BLENDER_APP / "Contents" / "Info.plist").read_bytes())
+        except (OSError, ValueError):
+            found = {}
+        return "installed" if found.get("CFBundleShortVersionString") == "5.0.1" else "other"
+    return "failed" if blender_job else "missing"
+
+
 def action_command(action):
     """The program to run for a console button. Only these fixed actions exist."""
     do, win = action.get("do"), sys.platform == "win32"
@@ -96,17 +156,27 @@ def action_command(action):
         if win:
             return ["powershell", "-NoProfile", "-NonInteractive", "-Command", "Restart-Service Spooler -Force"]
         return ["sh", "-c", RESTART_PRINTING_MAC]  # fixed string, best effort
+    if do == "install_blender":
+        if win:
+            return ["powershell", "-NoProfile", "-NonInteractive", "-Command", BLENDER_PS]
+        return ["sh", "-c", BLENDER_MAC]
     return None
 
 
 def act(action):
+    global blender_job
     if action.get("do") == "update":
         auto_update()  # the main loop restarts onto it
         return
     args = action_command(action)
+    blender = action.get("do") == "install_blender"
+    if blender and blender_state() in ("installing", "installed"):
+        return  # a second press
     if args:
         env = dict(os.environ, HELP_TEXT=str(action.get("text", ""))[:500])
-        subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL, creationflags=collect.NO_WINDOW)
+        job = subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL, creationflags=collect.NO_WINDOW)
+        if blender:
+            blender_job = job
 
 
 def gear_problems(info):
@@ -136,7 +206,8 @@ def report(gear):
                 GEAR_CACHE[g["host"]] = (when, found)
             item.update({k: v for k, v in (found or {}).items() if k in ("supplies", "state") and v is not None})
         items.append(item)
-    info.update(version=VERSION, user=getuser(), gear=items, internet=collect.internet_ok())
+    info.update(version=VERSION, user=getuser(), gear=items, internet=collect.internet_ok(),
+                blender=blender_state())
     info["problems"] = info.get("problems", []) + gear_problems(info)
     return call("/api/report", info)
 

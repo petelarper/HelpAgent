@@ -36,6 +36,8 @@ install_blender() {
 main() {
   set -e
   [ "$(uname)" = "Darwin" ] || fail "This installer is for Macs. See the README for Windows."
+  blender=""
+  if [ "$3" = "--blender" ]; then blender=1; set -- "$1" "$2" "$4"; fi
   server="$1" code="$2" name="${3:-$(scutil --get ComputerName 2>/dev/null || hostname -s)}"
   case "$server" in https://*) ;; *) fail "Use the install command printed by your Help Agent server." ;; esac
   [[ "$server$code" =~ ^[A-Za-z0-9:/._-]+$ && -n "$code" ]] || fail "That server address or code is not valid."
@@ -147,8 +149,10 @@ PLIST
   sleep 1
   launchctl bootstrap "$job" "$plist"
   echo "Installed. Help Agent is running in the background."
-  install_blender </dev/null ||
-    echo "Blender could not be installed, so this Mac cannot help with renders yet. Help Agent is working fine."
+  if [ -n "$blender" ]; then
+    install_blender </dev/null ||
+      echo "Blender could not be installed, so this Mac cannot help with renders yet. Help Agent is working fine."
+  fi
 }
 
 main "$@"

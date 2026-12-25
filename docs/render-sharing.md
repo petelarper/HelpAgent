@@ -7,7 +7,8 @@ key. The server never starts a render or holds your files, and other computers s
 ## Add a computer
 
 1. In the console, choose **Add a computer** and run the command on it.
-2. It needs the same Blender version as your Mac. The install command installs 5.0.1.
+2. It needs the same Blender version as your Mac. To have the installer add 5.0.1, end the Mac command with
+   `-s -- --blender`, or start the Windows one with `$env:HELPAGENT_BLENDER=1;`. To add it later, use\n   **Install Blender** on the computer's page.
 
 It can be a Mac or a Windows 10 or 11 PC. A PC also needs an NVIDIA (RTX or GTX), AMD or Intel graphics card for the film.
 You start renders from a Mac. For a shell, open **Shell** in the console.

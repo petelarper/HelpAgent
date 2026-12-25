@@ -70,6 +70,8 @@
   Start-ScheduledTask -TaskName HelpAgent
   Write-Host 'Installed. Help Agent is running in the background.'
 
+  if (-not $env:HELPAGENT_BLENDER) { return }
+
   # Shared renders need the same Blender on every computer. Other versions are left alone.
   # A problem here never undoes the install above.
   try {

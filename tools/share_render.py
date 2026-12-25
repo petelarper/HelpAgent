@@ -106,10 +106,11 @@ def powershell(script):
 
 def find_blender():
     """PowerShell that sets $B. Versions install side by side, so this Mac's comes first, then the newest."""
-    return (r'$f=@(Get-Item "$env:ProgramFiles\Blender Foundation\Blender *\blender.exe" -ErrorAction SilentlyContinue'
+    return (r'$f=@(Get-Item "$env:ProgramFiles\Blender Foundation\Blender *\blender.exe",'
+            r'"$env:LOCALAPPDATA\Programs\Blender Foundation\Blender *\blender.exe" -ErrorAction SilentlyContinue'
             r"|Sort-Object {[version](($_.Directory.Name -replace '[^\d.]')+'.0')} -Descending);"
             "$B=@($f|Where-Object{$_.Directory.Name -eq %s})+$f|Select-Object -First 1 -ExpandProperty FullName;"
-            "if(-not $B){throw 'No Blender in Program Files on this computer.'};") % ps("Blender " + MINE)
+            "if(-not $B){throw 'No Blender found on this computer.'};") % ps("Blender " + MINE)
 
 
 def shell(host, script):
