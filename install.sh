@@ -4,6 +4,22 @@
 
 fail() { printf '\n%s\n' "$1" >&2; exit 1; }
 
+# Runs $1 as an AppleScript action on the Terminal tab running this script (found by its tty).
+# Does nothing if this isn't Terminal.app. Backgrounded: a slow or denied Automation prompt
+# never holds up the install, and can't make the script fail under "set -e".
+tab() {
+  osascript -e "
+    if application \"Terminal\" is running then
+      tell application \"Terminal\"
+        repeat with w in windows
+          repeat with t in tabs of w
+            if tty of t is \"$tty\" then $1
+          end repeat
+        end repeat
+      end tell
+    end if" >/dev/null 2>&1 &
+}
+
 # Shared renders need the same Blender on every computer. A Blender that is already here is never replaced.
 install_blender() {
   local app="/Applications/Blender.app" part="/Applications/.Blender.partial" as=""
@@ -42,9 +58,13 @@ main() {
   case "$server" in https://*) ;; *) fail "Use the install command printed by your Help Agent server." ;; esac
   [[ "$server$code" =~ ^[A-Za-z0-9:/._-]+$ && -n "$code" ]] || fail "That server address or code is not valid."
 
+  tty="/dev/$(ps -o tty= -p $$ | tr -d ' ')"
+  tab 'set visible of w to false'
+
   repo="https://github.com/petelarper/HelpAgent"
   work="$(mktemp -d)"
-  trap 'for m in mnt blender; do hdiutil detach "$work/$m" -quiet -force >/dev/null 2>&1 || true; done; rm -rf "$work"' EXIT
+  # a failed install brings the window back, so the message is seen
+  trap '[ $? -eq 0 ] || tab "set visible of w to true"; for m in mnt blender; do hdiutil detach "$work/$m" -quiet -force >/dev/null 2>&1 || true; done; rm -rf "$work"' EXIT
 
   if [ "$(uname -m)" = "arm64" ]; then
     echo "Downloading Help Agent..."
@@ -153,6 +173,10 @@ PLIST
     install_blender </dev/null ||
       echo "Blender could not be installed, so this Mac cannot help with renders yet. Help Agent is working fine."
   fi
+  sleep 2   # time to read the message above before the tab closes
+  # AppleScript can only close whole windows, so one with other tabs is left open
+  tab 'if (count of tabs of w) > 1 then set visible of w to true'
+  tab 'if (count of tabs of w) is 1 then close w'
 }
 
 main "$@"
