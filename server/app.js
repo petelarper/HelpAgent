@@ -44,7 +44,7 @@ const ICONS = {
   film: "M3 5h18v14H3z M8 5v14 M16 5v14 M3 9.5h5 M3 14.5h5 M16 9.5h5 M16 14.5h5",
   copy: "M9 9h11v12H9z M5 15H4V3h11v2",
 };
-const icon = name => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("fill", "none"); s.setAttribute("stroke", "currentColor"); s.setAttribute("stroke-width", "1.9"); s.setAttribute("stroke-linecap", "round"); s.setAttribute("stroke-linejoin", "round"); s.setAttribute("aria-hidden", "true"); s.innerHTML = `<path d="${ICONS[name]}"/>`; return s; };
+const icon = name => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("fill", "none"); s.setAttribute("stroke", "currentColor"); s.setAttribute("stroke-width", "1.5"); s.setAttribute("stroke-linecap", "round"); s.setAttribute("stroke-linejoin", "round"); s.setAttribute("aria-hidden", "true"); s.innerHTML = `<path d="${ICONS[name]}"/>`; return s; };
 
 async function api(path, body) {
   const r = await fetch(path, { method: body ? "POST" : "GET", headers: { "X-Help": "1" }, body: body && JSON.stringify(body) });
@@ -99,14 +99,12 @@ function headline(c) {
   const r = c.report;
   if (!c.online) return r.checked ? "Offline since " + new Date(r.checked * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "Waiting for the first report.";
   const p = problemsOf(c);
-  return p.length ? p[0] + (p.length > 1 ? "  (+" + (p.length - 1) + " more)" : "") : "Everything looks fine.";
+  return p.length ? p[0] + (p.length > 1 ? "  (+" + (p.length - 1) + " more)" : "") : "";
 }
 
-function meter(label, pct, text, invert) {
-  const v = Math.max(0, Math.min(100, pct)), level = invert ? (v < 15 ? "bad" : v < 30 ? "warn" : "") : (v > 90 ? "bad" : v > 75 ? "warn" : "");
-  const fill = el("i", { className: level });
-  requestAnimationFrame(() => requestAnimationFrame(() => fill.style.width = v + "%"));
-  return el("div", { className: "meter" }, el("div", { className: "top2" }, el("span", { textContent: label }), el("b", { textContent: text })), el("div", { className: "bar" }, fill));
+function meter(label, pct, text, invert, plain) {
+  const v = Math.max(0, Math.min(100, pct)), level = plain ? "" : invert ? (v < 15 ? "bad" : v < 30 ? "warn" : "") : (v > 90 ? "bad" : v > 75 ? "warn" : "");
+  return el("div", { className: "meter" }, el("div", { className: "top2" }, el("span", { textContent: label }), el("b", { textContent: text })), el("div", { className: "bar" }, el("i", { className: level, style: "width:" + v + "%" })));
 }
 
 function meters(c) {
@@ -114,21 +112,22 @@ function meters(c) {
   if (!c.online) return out;
   if (r.disk_total_gb) { const used = 100 - Math.round(100 * r.disk_free_gb / r.disk_total_gb); out.push(meter("Disk", used, r.disk_free_gb + " GB free")); }
   if (typeof r.mem_used_pct === "number") out.push(meter("Memory", r.mem_used_pct, r.mem_used_pct + "%"));
-  if (typeof r.cpu_load === "number") out.push(meter("CPU", r.cpu_load, r.cpu_load + "%"));
+  if (typeof r.cpu_load === "number") out.push(meter("CPU", r.cpu_load, r.cpu_load + "%", false, true)); // busy is normal while rendering
   if (typeof r.battery === "number") out.push(meter("Battery", r.battery, r.battery + "%", true));
   return out;
 }
 
-const gearChip = (g, online) => el("span", { className: "chip " + (!online ? "" : g.online ? "ok" : "bad") }, el("i"), g.name);
+const gearState = (g, online) => !online ? ["off", "Not checked"] : !g.online ? ["bad", "Not answering"] : g.state === "stopped" ? ["warn", "Stopped"] : ["ok", "Connected"];
+const gearChip = (g, online) => { const [cls, word] = gearState(g, online); return el("span", { className: "chip " + cls, title: word }, el("i"), g.name); };
 
 function deviceCard(c) {
   const r = c.report, s = stateOf(c);
   const a = el("a", { className: "card dev " + s, href: "#/devices/" + c.id },
-    el("div", { className: "t" }, el("div", { className: "avatar" }, icon("devices")),
-      el("div", { className: "grow" }, el("h2", { textContent: c.name }), el("div", { className: "dim small", textContent: [r.os, r.user].filter(Boolean).join(" · ") || "No report yet" }), el("div", { style: "margin-top:8px" }, pill(c)))),
-    el("div", { className: "msg " + (s === "bad" ? "bad" : s === "ok" ? "ok" : "dim"), textContent: headline(c) }),
+    el("div", { className: "t" }, el("h2", { className: "grow", textContent: c.name }), pill(c)),
+    el("div", { className: "dim small", textContent: [r.os, r.user].filter(Boolean).join(" · ") || "No report yet" }),
+    s !== "ok" && el("div", { className: "msg " + (s === "bad" ? "" : "dim"), textContent: headline(c) }),
     el("div", { className: "meters" }, ...meters(c)),
-    el("div", { className: "chips" }, ...list(r.gear).map(g => gearChip(g, c.online)), el("span", { className: "faint small", textContent: lastSeen(c) })));
+    el("div", { className: "chips" }, ...list(r.gear).map(g => gearChip(g, c.online)), c.online && el("span", { className: "faint small", textContent: lastSeen(c) })));
   return a;
 }
 
@@ -150,11 +149,15 @@ function renderCard({ c, r }) {
   const [cls, word] = { running: ["ok", "Rendering"], finished: ["ok", "Finished"], failed: ["bad", "Not finished"], stopped: ["warn", "Stopped"] }[r.state] || ["off", r.state];
   const names = shortNames(), nameOf = n => n === "here" ? c.name : (computers.find(x => names.get(x.id) === n) || { name: n }).name, live = r.state === "running";
   const words = { rendering: "Rendering", waiting: live ? "Ready" : "Done", retrying: "Trying again", failed: "Stopped after two failures" };
+  // Each computer's share of the finished frames, not which frames it did: the server doesn't know that.
+  const share = (n, i) => el("i", { className: "share", style: "--mix:" + Math.max(25, 100 - 25 * i) + "%;width:" + 100 * n / (r.total || 1) + "%" });
+  const earlier = Math.max(0, r.done - r.computers.reduce((n, x) => n + x.done, 0));
   return el("section", { className: "card" }, el("div", { className: "row" }, el("h2", { className: "grow", textContent: r.name }), el("span", { className: "pill " + cls, textContent: word })),
-    el("div", { className: "row", style: "margin:12px 0 6px" }, el("span", { className: "big grow", textContent: r.done + " of " + r.total + " frames" }), el("span", { className: "dim", textContent: live ? (r.eta ? until(r.eta) : "Working out the time left") : ago(r.checked) })),
-    el("div", { className: "bar", role: "progressbar", ariaLabel: "Frames finished", ariaValueNow: r.done, ariaValueMax: r.total }, el("i", { style: "width:" + Math.min(100, 100 * r.done / (r.total || 1)) + "%" })),
-    el("div", { className: "list", style: "margin-top:16px" }, ...r.computers.map(x => el("div", {}, el("strong", { className: "grow", textContent: nameOf(x.name) }),
-      el("span", { className: x.state === "failed" ? "bad small" : "dim small", textContent: (words[x.state] || x.state) + (x.frames && live ? " " + x.frames : "") }), el("span", { className: "small", textContent: x.done + " frames" })))),
+    el("div", { className: "row", style: "margin-top:8px" }, el("span", { className: "count-up grow" }, el("span", { className: "mono", textContent: r.done }), el("span", { className: "dim", textContent: " of " + r.total + " frames" })), el("span", { className: "dim", textContent: live ? (r.eta ? until(r.eta) : "Working out the time left") : ago(r.checked) })),
+    el("div", { className: "strip", role: "progressbar", ariaLabel: "Frames finished", ariaValueNow: r.done, ariaValueMax: r.total }, ...r.computers.map((x, i) => share(x.done, i)), earlier ? el("i", { style: "background:var(--faint);width:" + 100 * earlier / (r.total || 1) + "%" }) : ""),
+    el("div", { className: "list shares" }, ...r.computers.map((x, i) => el("div", {}, el("i", { className: "key share", style: "--mix:" + Math.max(25, 100 - 25 * i) + "%" }), el("strong", { className: "grow", textContent: nameOf(x.name) }),
+      el("span", { className: "doing small " + (x.state === "failed" ? "bad" : x.state === "retrying" ? "warn" : "dim"), textContent: (words[x.state] || x.state) + (x.frames && live ? " " + x.frames : "") }), el("span", { className: "mono small", textContent: x.done + " frames" }))),
+      earlier ? el("div", {}, el("i", { className: "key", style: "background:var(--faint)" }), el("strong", { className: "grow", textContent: "Finished earlier" }), el("span", { className: "mono small", textContent: earlier + " frames" })) : ""),
     el("p", { className: "dim small", style: "margin-top:12px", textContent: r.state === "finished" ? "Saved on " + c.name + " in " + r.folder : live ? "" : "Run the same command again to carry on. Finished frames are kept." }));
 }
 
@@ -200,10 +203,10 @@ function renderPage() {
   const box = el("div", { className: "cmd" }, out);
   const root = el("div", { className: "page" }, pageHead("Render", "Share a Blender render across your computers.", btn("Add a computer", () => goto("#/add"), "", "plus")), live,
     el("div", { className: "cols" },
-      card("1. Computers", field("Start from", start), el("p", { className: "dim small", style: "margin-top:14px", textContent: "Also render on" }), who, el("p", { className: "dim small", textContent: "Every computer needs the same version of Blender." })),
+      card("1. Computers", field("Start from", start), el("p", { className: "dim small", style: "margin-top:16px", textContent: "Also render on" }), who, el("p", { className: "dim small", textContent: "Every computer needs the same version of Blender." })),
       card("2. Scene", seg, input("Project folder", "project", "~/Films/my-film"), blend, script, input("Other files it needs, such as a textures folder", "sync", "textures"),
         el("details", {}, el("summary", { textContent: "More options" }), input("Save frames in (use a new folder after changing the scene)", "out"), input("Where the sharing script is on your computer", "script")))),
-    el("section", { className: "card", style: "margin-top:16px" }, el("h3", { textContent: "3. Start" }), box, el("div", { className: "row", style: "margin-top:12px" }, copyBtn, hint)));
+    el("section", { className: "card", style: "margin-top:16px" }, el("h3", { textContent: "3. Start" }), box, el("div", { className: "row", style: "margin-top:16px" }, copyBtn, hint)));
   setMode(f.mode);
   const update = () => {
     const all = computers.filter(c => c.render).map(c => ({ c, r: c.render })).sort((a, b) => b.r.checked - a.r.checked);
@@ -225,11 +228,11 @@ function overviewPage() {
     const gears = computers.flatMap(c => list(c.report.gear).map(g => ({ g, c }))), down = gears.filter(x => x.c.online && !x.g.online);
     const low = gears.flatMap(x => list(x.g.supplies)).filter(s => typeof s.level === "number" && s.level >= 0 && s.level < 15);
     const tile = (n, l, cls = "") => el("div", { className: "stat " + cls }, el("div", { className: "n", textContent: n }), el("div", { className: "l", textContent: l }));
-    stats.replaceChildren(tile(on.length + " / " + computers.length, "Computers online", on.length === computers.length ? "ok" : ""),
-      tile(bad.length, "Need attention", bad.length ? "bad" : "ok"), tile(down.length, "Gear not answering", down.length ? "bad" : "ok"), tile(low.length, "Low on ink", low.length ? "warn" : "ok"));
+    stats.replaceChildren(tile(on.length + "/" + computers.length, "Computers online"),
+      tile(bad.length, "Need attention", bad.length ? "bad" : ""), tile(down.length, "Gear not answering", down.length ? "bad" : ""), tile(low.length, "Low on ink", low.length ? "warn" : ""));
     const items = computers.flatMap(c => problemsOf(c).map(p => ({ c, p })));
     attention.replaceChildren(items.length ? card("Needs attention", el("div", { className: "list" }, ...items.slice(0, 8).map(({ c, p }) =>
-      el("a", { href: "#/devices/" + c.id, style: "text-decoration:none;color:inherit" }, el("span", { className: "pill bad", textContent: c.name }), el("span", { className: "grow", textContent: p }), el("span", { className: "faint hide-s", textContent: "Open" }))))) : "");
+      el("a", { href: "#/devices/" + c.id }, el("strong", { className: "who", textContent: c.name }), el("span", { className: "grow", textContent: p }), el("span", { className: "faint hide-s", textContent: "Open" }))))) : "");
     attention.firstElementChild && (attention.firstElementChild.style.marginBottom = "16px");
     grid.replaceChildren(...(computers.length ? computers.map(deviceCard) : [el("div", { className: "card" }, empty("devices", "No computers yet. Choose \u201CAdd a computer\u201D to start."))]));
   };
@@ -240,12 +243,12 @@ function overviewPage() {
 let installCmds = {};
 function addCard() {
   const row = (label, key) => el("div", { className: "field" }, el("span", { textContent: label }), el("code", { id: "i_" + key }));
-  const c = card("Add a computer", row("Mac, in Terminal", "mac"), row("Windows, in PowerShell as administrator", "win"), row("Windows, in Command Prompt as administrator", "cmd"));
-  c.append(el("p", { textContent: "To install Blender for shared renders too, end the Mac command with -s -- --blender, or start the Windows one with $env:HELPAGENT_BLENDER=1; You can also install it later from the computer's page." }));
-  c.append(el("div", { className: "row", style: "margin-top:12px" }, btn("Copy Mac command", () => copy(installCmds.mac), "sm"), btn("Copy PowerShell command", () => copy(installCmds.windows), "sm")));
+  const c = card("", row("Mac, in Terminal", "mac"), row("Windows, in PowerShell as administrator", "win"), row("Windows, in Command Prompt as administrator", "cmd"));
+  c.append(el("p", { className: "dim small", style: "margin-top:16px", textContent: "To install Blender for shared renders too, end the Mac command with -s -- --blender, or start the Windows one with $env:HELPAGENT_BLENDER=1; You can also install it later from the computer's page." }));
+  c.append(el("div", { className: "row", style: "margin-top:16px" }, btn("Copy Mac command", () => copy(installCmds.mac), "sm"), btn("Copy PowerShell command", () => copy(installCmds.windows), "sm")));
   return c;
 }
-async function copy(text) { try { await navigator.clipboard.writeText(text); toast("Copied."); } catch { toast("Select the command and copy it.", true); } }
+async function copy(text) { try { await navigator.clipboard.writeText(text); toast("Copied"); } catch { toast("Select the command and copy it.", true); } }
 function fillInstall(d) {
   installCmds = d.install || {}; via = d.via || ""; keyPath = d.key || "";
   for (const [k, v] of [["mac", installCmds.mac], ["win", installCmds.windows], ["cmd", installCmds.cmd]]) if ($("i_" + k)) $("i_" + k).textContent = v || "";
@@ -277,7 +280,7 @@ function detailRows(c) {
 
 function inkRow(s) {
   const known = typeof s.level === "number" && s.level >= 0, pct = known ? Math.min(100, s.level) : 0;
-  return el("div", { style: "margin-top:8px" }, known ? meter(s.name, pct, pct + "%", true) : el("div", { className: "dim small", textContent: s.name + ": level unknown" }));
+  return el("div", { style: "margin-top:12px" }, known ? meter(s.name, pct, pct + "%", true) : el("div", { className: "dim small", textContent: s.name + ": level unknown" }));
 }
 
 async function send(body, done) {
@@ -290,9 +293,9 @@ function deviceDetailPage(id) {
   current = id; localStorage.setItem("ha_device", id);
   const head = el("div", { className: "card" }), body = el("div", { className: "cols", style: "margin-top:16px" }), message = el("input", { type: "text", placeholder: "A message to show on their screen", maxLength: 500 });
   const root = el("div", { className: "page" }, el("a", { className: "crumb", href: "#/devices" }, icon("back"), "All computers"), head, body);
-  const fix = (label, ic, action, ask_, cls) => btn(label, async () => { if (await ask(label + "?", ask_, { ok: "Yes, do it", danger: cls === "danger" })) send({ id, do: action }, "Queued for " + dev(id).name + "."); }, "", ic);
-  const sendMsg = async () => { if (await send({ id, do: "message", text: message.value }, "Message queued.")) message.value = ""; };
-  const actions = card("Quick fixes", el("div", { className: "row" }, el("div", { className: "grow", style: "min-width:200px" }, message), btn("Send message", sendMsg, "primary", "msg")),
+  const fix = (label, ic, action, ask_, cls) => btn(label, async () => { if (await ask(label + "?", ask_, { ok: "Yes, do it", danger: cls === "danger" })) send({ id, do: action }, "Queued for " + dev(id).name); }, "", ic);
+  const sendMsg = async () => { if (await send({ id, do: "message", text: message.value }, "Message queued")) message.value = ""; };
+  const actions = card("Quick fixes", el("div", { className: "row" }, el("div", { className: "grow", style: "min-width:200px" }, message), btn("Send message", sendMsg, "", "msg")),
     el("div", { className: "row", style: "margin-top:12px" },
       fix("Install updates", "down", "install_updates", "Check for and install updates. They may need to approve it on the computer."),
       fix("Empty Trash and temp files", "trash", "clean_disk", "The Trash and temporary files will be emptied for good."),
@@ -302,18 +305,17 @@ function deviceDetailPage(id) {
       fix("Restart computer", "power", "restart", "The computer will restart.", "danger")));
   const update = () => {
     const c = dev(id); if (!c) return goto("#/devices");
-    const r = c.report, s = stateOf(c);
+    const r = c.report;
     head.replaceChildren(el("div", { className: "row", style: "gap:16px;align-items:flex-start" },
-      el("div", { className: "avatar", style: "width:56px;height:56px;--c:var(--" + (s === "bad" ? "bad" : s === "ok" ? "ok" : "off") + ")" }, icon("devices")),
-      el("div", { className: "grow" }, el("div", { className: "row" }, el("h1", { textContent: c.name }), pill(c)),
+      el("div", { className: "grow" }, el("div", { className: "row", style: "gap:4px 16px;margin-bottom:4px" }, el("h1", { textContent: c.name }), pill(c)),
         el("div", { className: "dim", textContent: [r.os, r.user && "signed in as " + r.user, lastSeen(c)].filter(Boolean).join(" · ") }),
         c.notes ? el("div", { className: "dim small", textContent: c.notes, style: "margin-top:4px" }) : ""),
-      el("div", { className: "row tight" }, btn("Shell", () => goto("#/terminal"), "primary", "terminal"), btn("Files", () => goto("#/files"), "", "folder"), btn("History", () => goto("#/history"), "", "chart"), btn("Settings", () => goto("#/settings"), "", "settings"))),
-      el("div", { className: "meters", style: "margin-top:18px" }, ...meters(c)));
+      el("div", { className: "row" }, btn("Shell", () => goto("#/terminal"), "primary", "terminal"), btn("Files", () => goto("#/files"), "", "folder"), btn("History", () => goto("#/history"), "", "chart"), btn("Settings", () => goto("#/settings"), "", "settings"))),
+      el("div", { className: "meters", style: "margin-top:20px" }, ...meters(c)));
     const probs = problemsOf(c);
-    const health = card("Health", !c.online ? el("p", { className: "bad", textContent: headline(c) }) : probs.length ? probs.map(p => el("p", { className: "bad", textContent: p })) : el("p", { className: "ok", textContent: "Everything looks fine." }),
+    const health = card("Health", !c.online ? el("p", { className: "bad", textContent: headline(c) }) : probs.length ? probs.map(p => el("p", { className: "bad", textContent: p })) : el("p", { textContent: "Everything looks fine." }),
       list(r.gear).length ? el("div", { style: "margin-top:12px" }, ...list(r.gear).map(g => el("div", { style: "margin-top:12px" },
-        el("div", { className: "row" }, el("strong", { textContent: g.name }), el("span", { className: "chip " + (!c.online ? "" : g.online ? "ok" : "bad") }, el("i"), !c.online ? "not checked" : !g.online ? "not answering" : g.state === "stopped" ? "stopped" : "connected")),
+        el("div", { className: "row" }, el("strong", { className: "grow", textContent: g.name }), el("span", { className: "pill " + gearState(g, c.online)[0], textContent: gearState(g, c.online)[1] })),
         ...list(g.supplies).map(inkRow)))) : "",
       c.waiting.length ? el("p", { className: "dim small", textContent: "Waiting for the computer: " + c.waiting.join(", ") }) : "");
     // only agents new enough to install it report this
@@ -346,11 +348,10 @@ function gearPage() {
   const update = () => {
     const items = computers.flatMap(c => list(c.report.gear).map(g => ({ g, c })));
     grid.replaceChildren(...(items.length ? items.map(({ g, c }) => {
-      const s = !c.online ? "off" : g.online ? "ok" : "bad";
-      return el("div", { className: "card dev " + s, style: "cursor:default" }, el("div", { className: "t" }, el("div", { className: "avatar" }, icon(/print/i.test(g.name) ? "printer" : "gear")),
-        el("div", { className: "grow" }, el("h2", { textContent: g.name }), el("div", { className: "dim small", textContent: "Seen by " + c.name })),
-        el("span", { className: "pill " + s, textContent: !c.online ? "Not checked" : !g.online ? "Not answering" : g.state === "stopped" ? "Stopped" : "Connected" })),
-        ...list(g.supplies).map(inkRow), el("div", { style: "margin-top:12px" }, el("a", { href: "#/devices/" + c.id, textContent: "Open " + c.name })));
+      const [cls, word] = gearState(g, c.online);
+      return el("div", { className: "card dev" }, el("div", { className: "t" }, el("h2", { className: "grow", textContent: g.name }), el("span", { className: "pill " + cls, textContent: word })),
+        el("div", { className: "dim small" }, "Seen by ", el("a", { href: "#/devices/" + c.id, textContent: c.name })),
+        ...list(g.supplies).map(inkRow));
     }) : [el("div", { className: "card" }, empty("gear", "No gear yet. Add a router or printer in Settings."))]));
   };
   update();
@@ -385,7 +386,7 @@ const fitSoon = () => requestAnimationFrame(() => terminal && terminal.fit && te
 
 async function startTerminal(id) {
   stopTerminal();
-  const box = $("term"), term = new Terminal({ fontSize: 14, cursorBlink: true, theme: { background: "#0b0d12" } }), fit = new FitAddon.FitAddon();
+  const box = $("term"), term = new Terminal({ fontSize: 14, cursorBlink: true, theme: { background: "#0f0f10" } }), fit = new FitAddon.FitAddon();
   term.loadAddon(fit); term.open(box); fit.fit(); term.focus();
   const me = terminal = { term, sid: null, id, fit: () => fit.fit() };
   try { me.sid = (await api("/api/term/open", { id, cols: term.cols, rows: term.rows })).sid; }
@@ -536,7 +537,7 @@ function filesPage() {
   path.onkeydown = e => e.key === "Enter" && browse(path.value);
   const build = () => {
     const live = terminal && terminal.sid;
-    if (!live) { box.replaceChildren(card("", empty("terminal", "Files travel over your shell. Open a shell on a computer first."), el("div", { className: "row", style: "justify-content:center" }, btn("Go to Terminal", () => goto("#/terminal"), "primary", "terminal")))); return; }
+    if (!live) { box.replaceChildren(card("", empty("terminal", "Files travel over your shell. Open a shell on a computer first."), el("div", { className: "row", style: "justify-content:center" }, btn("Go to Shell", () => goto("#/terminal"), "primary", "terminal")))); return; }
     box.replaceChildren(card("", el("div", { className: "row" }, el("span", { className: "chip ok" }, el("i"), (dev(terminal.id) || {}).name || "Computer"), el("div", { className: "grow", style: "min-width:200px" }, path), btn("Go", () => browse(path.value), "", "play"), btn("Up", () => folder && browse(folder.path.replace(/\/[^\/]*\/?$/, "") || "/"), "", "up")),
       el("div", { className: "row", style: "margin:12px 0" }, btn("Home folder", () => browse("."), "sm"), btn("Upload file", () => folder ? chooser.click() : browse("."), "sm", "upload"),
         btn("New folder", async () => { const n = folder && await ask("New folder", "", { ok: "Create", input: "" }); if (n) change({ do: "mkdir", path: join(folder.path, n) }); }, "sm", "plus"), chooser, status),
@@ -558,10 +559,10 @@ function commandsPage() {
     terminal.send(c.command.replace(/\r?\n/g, "\r") + "\r"); goto("#/terminal"); setMode_shell(); terminal.term.focus();
   };
   const update = () => listBox.replaceChildren(...(commands.length ? commands.map(c => el("div", {}, el("div", { className: "grow" }, el("strong", { textContent: c.name }), el("pre", { textContent: c.command })),
-    btn("Run", () => run(c), "sm primary", "play"), btn("", async () => { if (await ask("Delete the saved command " + c.name + "?", "", { ok: "Delete", danger: true })) saveCommand({ do: "delete", id: c.id }); }, "sm ghost danger", "trash"))) : [empty("bolt", "No saved commands yet.")]));
+    btn("Run", () => run(c), "sm", "play"), btn("", async () => { if (await ask("Delete the saved command " + c.name + "?", "", { ok: "Delete", danger: true })) saveCommand({ do: "delete", id: c.id }); }, "sm ghost danger", "trash"))) : [empty("bolt", "No saved commands yet.")]));
   update();
   const root = el("div", { className: "page" }, pageHead("Commands", "Saved commands typed into your open shell, so you see the output."),
-    el("div", { className: "cols" }, card("Saved", listBox), card("New command", field("Name", name), field("Command", text), el("div", { className: "row", style: "margin-top:12px" }, btn("Save command", async () => { if (await saveCommand({ name: name.value, command: text.value })) name.value = text.value = ""; }, "primary", "check")))));
+    el("div", { className: "cols" }, card("Saved", listBox), card("New command", field("Name", name), field("Command", text), el("div", { className: "row", style: "margin-top:16px" }, btn("Save command", async () => { if (await saveCommand({ name: name.value, command: text.value })) name.value = text.value = ""; }, "primary", "check")))));
   return { root, update };
 }
 const setMode_shell = () => { termMode = "shell"; };
@@ -575,7 +576,7 @@ function scheduleText(s) {
   return (s.weekday === -1 ? "Every day" : WEEKDAYS[s.weekday]) + " at " + hhmm(s.hour, s.minute) + ": " + (known ? known[1] : s.do) + (s.do === "message" && s.text ? " (" + s.text + ")" : "")
     + (s.min_uptime_days > 0 ? ", only if running for at least " + s.min_uptime_days + " days" : "");
 }
-async function scheduleRequest(body) { try { await api("/api/schedule", body); toast(body.do === "add" ? "Scheduled." : "Deleted."); await load(); } catch (e) { toast(e.message, true); } }
+async function scheduleRequest(body) { try { await api("/api/schedule", body); toast(body.do === "add" ? "Scheduled" : "Deleted"); await load(); } catch (e) { toast(e.message, true); } }
 
 function schedulesPage() {
   ensureCurrent();
@@ -595,21 +596,22 @@ function schedulesPage() {
   };
   const update = () => {
     const items = computers.flatMap(c => list(c.schedules).map(s => ({ c, s })));
-    listBox.replaceChildren(...(items.length ? items.map(({ c, s }) => el("div", {}, el("span", { className: "chip" }, c.name), el("span", { className: "grow", textContent: scheduleText(s) }),
+    listBox.replaceChildren(...(items.length ? items.map(({ c, s }) => el("div", {}, el("strong", { className: "who", textContent: c.name }), el("span", { className: "grow", textContent: scheduleText(s) }),
       btn("", async () => { if (await ask("Delete this schedule?", c.name + ": " + scheduleText(s), { ok: "Delete", danger: true })) scheduleRequest({ do: "delete", id: s.id }); }, "sm ghost danger", "trash"))) : [empty("clock", "No schedules yet.")]));
   };
   update();
   const root = el("div", { className: "page" }, pageHead("Schedules", "Run maintenance on its own, at a time that suits them."),
     el("div", { className: "cols" }, card("Upcoming", listBox), card("New schedule", field("Computer", who), field("Action", action), msgField,
-      el("div", { className: "cols", style: "gap:12px" }, field("Day", day), field("Time", time)), field("Only if running for at least (days, optional)", uptime),
-      el("div", { className: "row", style: "margin-top:12px" }, btn("Add schedule", add, "primary", "plus")))));
+      el("div", { className: "two" }, field("Day", day), field("Time", time)), field("Only if running for at least (days, optional)", uptime),
+      el("div", { className: "row", style: "margin-top:16px" }, btn("Add schedule", add, "primary", "plus")))));
   return { root, update };
 }
 
 // ---- History ----
 let hist = null, histBusy = false;
-function chart(points, { unit = "", color = "var(--accent)", min, max, fixed } = {}) {
-  const W = 600, H = 150, L = 34, R = 6, T = 10, B = 22, ts = points.map(p => p[0]), vs = points.map(p => p[1]);
+function chart(points, { unit = "", color = "var(--faint)", min, max, wide } = {}) {
+  // drawn near its real width, so the labels stay readable
+  const phone = innerWidth <= 860, W = wide && !phone ? 1120 : 340, H = wide && !phone ? 280 : 160, L = 34, R = 6, T = 10, B = 22, ts = points.map(p => p[0]), vs = points.map(p => p[1]);
   const t0 = Math.min(...ts), t1 = Math.max(...ts);
   let lo = min !== undefined ? min : Math.min(...vs), hi = max !== undefined ? max : Math.max(...vs);
   if (hi === lo) { hi += 1; lo = Math.max(0, lo - 1); }
@@ -650,12 +652,12 @@ function historyPage() {
     if (!computers.length) return out.replaceChildren(card("", empty("chart", "No computers yet.")));
     if (!h) { out.replaceChildren(el("div", { className: "skel" })); return fetchHist(); }
     if (h.error) return out.replaceChildren(card("", empty("chart", "History is not available right now.")));
-    const series = list(h.series), cols = el("div", { className: "cols" });
+    const series = list(h.series), cols = el("div", { className: "hist" });
     const panel = (key, label, unit, opts) => {
       const pts = series.filter(s => typeof s[key] === "number").map(s => [s.t, s[key]]);
       return card(label, pts.length ? [el("div", { className: "big", textContent: pts[pts.length - 1][1] + unit }), pts.length > 1 ? chart(pts, { unit, ...opts }) : el("p", { className: "dim", textContent: "Not enough readings for a chart yet." })] : el("p", { className: "dim", textContent: "No readings yet." }));
     };
-    cols.append(panel("disk_free_gb", "Disk free", " GB", { color: "var(--ok)" }), panel("battery", "Battery", "%", { color: "var(--warn)", min: 0, max: 100 }), panel("mem_used_pct", "Memory in use", "%", { min: 0, max: 100 }), panel("cpu_load", "CPU busy", "%", { color: "var(--bad)", min: 0, max: 100 }));
+    cols.append(panel("disk_free_gb", "Disk free", " GB", { color: "var(--accent)", wide: true }), panel("battery", "Battery", "%", { min: 0, max: 100 }), panel("mem_used_pct", "Memory in use", "%", { min: 0, max: 100 }), panel("cpu_load", "CPU busy", "%", { min: 0, max: 100 }));
     const events = list(h.events).slice(0, 30);
     out.replaceChildren(cols, card("Problems", events.length ? el("div", { className: "timeline" }, ...events.map(e => el("div", { className: e.cleared_at ? "done" : "" },
       el("div", { textContent: e.text }), el("div", { className: "dim small", textContent: "Started " + ago(e.at) + (e.cleared_at ? ", cleared " + ago(e.cleared_at) : ", still open") })))) : el("p", { className: "dim", textContent: "No problems recorded." })));
@@ -680,14 +682,14 @@ function settingsPage() {
     };
     c.gear.forEach(addGear);
     const save = () => send({ id: c.id, do: "save", name: name.value, notes: notes.value, shell: shell.checked, screen: screenOn.checked,
-      gear: [...gear.children].map(r => { const [n, h] = r.querySelectorAll("input"); return { name: n.value, host: h.value }; }).filter(g => g.name || g.host) }, "Saved.");
+      gear: [...gear.children].map(r => { const [n, h] = r.querySelectorAll("input"); return { name: n.value, host: h.value }; }).filter(g => g.name || g.host) }, "Saved");
     body.replaceChildren(el("div", { className: "cols" },
       card("General", field("Name", name), field("Notes", notes)),
       card("Access", el("label", { className: "switch" }, el("span", { className: "t" }, "Allow shell access", el("small", { textContent: "Lets you open a terminal and browse files." })), shell),
         el("label", { className: "switch" }, el("span", { className: "t" }, "Allow screen view", el("small", { textContent: "Off by default. Lets you see their screen, and on a Mac control it, while you have a shell open." })), screenOn)),
-      card("Other devices this computer checks", gear, el("div", { className: "row", style: "margin-top:12px" }, btn("Add device", () => addGear(), "sm", "plus")))),
+      card("Other devices this computer checks", gear, el("div", { className: "row", style: "margin-top:16px" }, btn("Add device", () => addGear(), "sm", "plus")))),
       el("div", { className: "row", style: "margin-top:16px;justify-content:space-between" },
-        btn("Remove computer", async () => { if (await ask("Remove " + c.name + "?", "It will disappear from the console.", { ok: "Remove", danger: true })) { await send({ id: c.id, do: "remove" }, "Removed."); current = ""; goto("#/devices"); } }, "danger", "trash"),
+        btn("Remove computer", async () => { if (await ask("Remove " + c.name + "?", "It will disappear from the console.", { ok: "Remove", danger: true })) { await send({ id: c.id, do: "remove" }, "Removed"); current = ""; goto("#/devices"); } }, "danger", "trash"),
         btn("Save changes", save, "primary", "check")));
   };
   build();
