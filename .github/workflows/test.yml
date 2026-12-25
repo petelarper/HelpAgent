@@ -43,16 +43,3 @@ jobs:
           $p = Start-Process dist/HelpAgent.exe --selftest -PassThru
           if (-not $p.WaitForExit(180000)) { $p.Kill(); throw "Start-up check timed out" }
           if (-not (Test-Path "$env:LOCALAPPDATA/HelpAgent/selftest.ok")) { throw "Start-up check failed" }
-      - name: Temporary - add Blender the way the console button does
-        shell: powershell
-        run: |
-          @'
-          import subprocess, sys
-          sys.path[:0] = [".", "tools"]
-          import app, share_render
-          assert app.blender_state() == "missing", app.blender_state()
-          subprocess.run(app.action_command({"do": "install_blender"}), check=True)
-          assert app.blender_state() == "installed", app.blender_state()
-          subprocess.run(["powershell", "-NoProfile", "-Command", share_render.find_blender() + "& $B --version; exit $LASTEXITCODE"], check=True)
-          '@ | python -
-          exit $LASTEXITCODE
