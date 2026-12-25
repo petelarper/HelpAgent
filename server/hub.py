@@ -38,7 +38,8 @@ WINDOWS_SCREEN = ("powershell -NoProfile -NonInteractive -Command "
                   "[Convert]::ToBase64String($m.ToArray())\"")
 RAW = "https://raw.githubusercontent.com/petelarper/HelpAgent/main/"
 FIXES = {"install_updates": "Install updates requested", "clean_disk": "Empty Trash and temp files requested",
-         "clear_print_jobs": "Clear print jobs requested", "restart_printing": "Restart printing requested"}
+         "clear_print_jobs": "Clear print jobs requested", "restart_printing": "Restart printing requested",
+         "install_blender": "Install Blender requested"}
 sessions, lockout = auth.Sessions(), auth.Lockout()
 _history = None
 
@@ -140,21 +141,28 @@ def find(d, name):
     sys.exit("No computer called %r. Known: %s" % (name, ", ".join(v["name"] for v in d.values()) or "none"))
 
 
-def install_commands():
+def install_script(path):
+    """What /mac and /win serve: the installer from GitHub, with this server's address and code filled in."""
     url, code = setting("url"), setting("enroll")
-    windows = "$env:HELPAGENT_SERVER='%s'; $env:HELPAGENT_CODE='%s'; irm %sinstall.ps1 | iex" % (url, code, RAW)
-    # cmd.exe does not respect quoting the way PowerShell or a POSIX shell does (a bare | or & in
-    # the line would run as cmd's own pipe or command separator), so this script is passed as one
-    # opaque, already-encoded argument instead of as text cmd has to parse.
-    encoded = base64.b64encode(windows.encode("utf-16-le")).decode()
-    return {"mac": "curl -fsSL %sinstall.sh | bash -s -- %s %s" % (RAW, url, code), "windows": windows,
-            "cmd": "powershell -NoProfile -EncodedCommand %s" % encoded}
+    if path == "/mac":
+        # braces: a half-downloaded script is a syntax error and runs nothing
+        return '{ curl -fsSL %sinstall.sh | bash -s -- %s %s "$@"; }\n' % (RAW, url, code)
+    return "$env:HELPAGENT_SERVER='%s'; $env:HELPAGENT_CODE='%s'; irm %sinstall.ps1 | iex\n" % (url, code, RAW)
+
+
+def install_commands():
+    url = setting("url")
+    windows = "irm %s/win | iex" % url
+    return {"mac": "curl -fsSL %s/mac | bash" % url, "windows": windows,
+            "cmd": 'powershell -NoProfile -Command "%s"' % windows}  # the quotes keep cmd off the pipe
 
 
 def commands_():
     c = install_commands()
     print("Mac (Terminal):\n  %s\n\nWindows (PowerShell as administrator):\n  %s"
-          "\n\nWindows (Command Prompt as administrator):\n  %s" % (c["mac"], c["windows"], c["cmd"]))
+          "\n\nWindows (Command Prompt as administrator):\n  %s"
+          "\n\nTo install Blender too: end the Mac command with  -s -- --blender  and start the Windows one with"
+          "  $env:HELPAGENT_BLENDER=1;" % (c["mac"], c["windows"], c["cmd"]))
 
 
 def new_code():
@@ -725,6 +733,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(409, {"error": "shell access is off"})
             return self.reply(200, {"port": v["port"], "key": v["key"], "host_key": setting("host_key"),
                                     "ssh_port": int(os.environ.get("HELPHUB_SSH_PORT", "22"))})
+        if url.path in ("/mac", "/win"):  # no sign-in: a new computer has nothing to sign in with
+            return self.reply(200, install_script(url.path).encode(), "text/plain; charset=utf-8")
         if url.path in PUBLIC:
             name, kind = PUBLIC[url.path]
             return self.reply(200, (HERE / name).read_bytes(), kind, [("Content-Security-Policy", CSP)])

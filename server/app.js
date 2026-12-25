@@ -241,6 +241,7 @@ let installCmds = {};
 function addCard() {
   const row = (label, key) => el("div", { className: "field" }, el("span", { textContent: label }), el("code", { id: "i_" + key }));
   const c = card("Add a computer", row("Mac, in Terminal", "mac"), row("Windows, in PowerShell as administrator", "win"), row("Windows, in Command Prompt as administrator", "cmd"));
+  c.append(el("p", { textContent: "To install Blender for shared renders too, end the Mac command with -s -- --blender, or start the Windows one with $env:HELPAGENT_BLENDER=1; You can also install it later from the computer's page." }));
   c.append(el("div", { className: "row", style: "margin-top:12px" }, btn("Copy Mac command", () => copy(installCmds.mac), "sm"), btn("Copy PowerShell command", () => copy(installCmds.windows), "sm")));
   return c;
 }
@@ -315,7 +316,13 @@ function deviceDetailPage(id) {
         el("div", { className: "row" }, el("strong", { textContent: g.name }), el("span", { className: "chip " + (!c.online ? "" : g.online ? "ok" : "bad") }, el("i"), !c.online ? "not checked" : !g.online ? "not answering" : g.state === "stopped" ? "stopped" : "connected")),
         ...list(g.supplies).map(inkRow)))) : "",
       c.waiting.length ? el("p", { className: "dim small", textContent: "Waiting for the computer: " + c.waiting.join(", ") }) : "");
-    const left = el("div", { className: "stack" }, health, card("Details", el("dl", { className: "kv" }, ...detailRows(c))));
+    // only agents new enough to install it report this
+    const blender = r.blender && card("Blender for renders", el("p", { textContent: c.waiting.includes("install_blender") ? "Waiting for the computer." : {
+        installed: "Blender is installed.", installing: "Installing. This can take a while.", missing: "Not installed.",
+        failed: "It could not be installed. You can try again.", other: "A different Blender is already there, so it was left alone." }[r.blender] || "" }),
+      ["missing", "failed"].includes(r.blender) && !c.waiting.includes("install_blender") ? el("div", { className: "row" },
+        fix("Install Blender", "down", "install_blender", "Blender 5.0.1 is a large download on that computer.")) : "");
+    const left = el("div", { className: "stack" }, health, blender || "", card("Details", el("dl", { className: "kv" }, ...detailRows(c))));
     const right = el("div", { className: "stack" }, actions, card("Activity", el("div", { className: "log" }, ...(c.log.length ? c.log.map(e => el("p", {}, el("time", { textContent: ago(e.at) }), e.text)) : [el("p", { className: "dim", textContent: "Nothing yet." })]))));
     body.replaceChildren(left, right);
   };
